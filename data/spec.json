@@ -1,5 +1,5 @@
 {
-  "date": "2026-11-28",
+  "date": "2026-11-29",
   "items": [
     {
       "line": "nvidia",
@@ -668,6 +668,60 @@
       "status": "实验性"
     },
     {
+      "line": "nvidia",
+      "family": "other",
+      "name": "vLLM · Fused GDN MTP 把 verify window 从 9 提到 16 token",
+      "mechanism": "把 Gated DeltaNet 的 fused MTP decode kernel 单次验证窗口从 9 个 token 扩到 16 个，让 block-16 的 DFlash/DSpine drafter 不再回退到 Triton delta-rule + gated RMSNorm 慢路径；每层每 decode step 少 8 次 GPU launch。属于验证侧 kernel 优化，不改草稿来源。",
+      "engine": "vLLM",
+      "versions": "vLLM main（commit 区间含 2026-11-28T05:21:54Z 合入，关联 #69375）；RTX A6000（无 V split），FP32/BF16/FP16 循环态；另有人报 GB10 sm_121 上跑（166 passed），SM90+ 的 V split 路径本 PR 未覆盖。",
+      "config": "fused_gdn_decode_post_conv_mtp 接受单请求最多 16 token（原 9）；配 Qwen3.5-9B + block-16 DFlash drafter（15 drafts）触发 fused 路径；4/9 token 与 base kernel bit-identical。无新增环境变量。",
+      "gain": "RTX A6000、Qwen3.5-9B + block-16 DFlash(15 drafts)：输出吞吐 conc1 103.53→104.68 tok/s(+1.6%)、conc4 323.95→328.85(+2.9%)、conc16 613.24→619.78(+1.2%)，TPOT 9.06→8.91/11.08→10.79/23.14→22.95 ms；接受率两臂 17.7–18.8% 一致。16 token 时 fused kernel 比两个 fallback kernel 快 8–9%（1–4 请求、FP32），GSM8K 200 题 greedy 0.960→0.965。",
+      "cost": "增益小（A6000 上仅 1–3%），因为 drafter 接受率未变，只省 kernel/launch；block-9 及更小的 drafter 用不上 16-token 窗口；每层少 8 次 launch 的收益在 fast GPU 上才明显。",
+      "pitfalls": {
+        "hit": "误以为任意 drafter 都能吃到 16-token 窗口；A6000 不做 V split，SM90+ 的 V split 与 99KB parts 路径本 PR 未验证，GB10 sm_121 是第三方报告而非作者实测。",
+        "fix": "只有 block-16 的 DFlash/DSpine drafter（15 drafts）才进 fused 路径；SM90+ 开 V split 前先跑 pytest tests/kernels/fla/test_fused_gdn_post_conv.py -k t16 自检；对比吞吐必须固定接受率（两臂 17.7–18.8%）否则增益不可归因。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/vllm-project/vllm/pull/70253",
+      "status": "实验性"
+    },
+    {
+      "line": "nvidia",
+      "family": "other",
+      "name": "SGLang · Inkling-2 SM12x SWA decode/verify tile 单波适配",
+      "mechanism": "对 sliding-window attention（window=1023）在 SM120/SM121 上按对齐后的 splits 重设 key-tile 大小（verify BLOCK_N=128、decode BLOCK_N=64），让 CTA×splits 落在一个 SM wave 内，消除非对齐 first 位置的多余 tile；用于 DSpark 投机解码的 verify/decode attention，kernel 外不改接受逻辑。",
+      "engine": "SGLang",
+      "versions": "SGLang main（2026-11-28T07:38:56Z 合入）；Inkling-2-Mini #51926；RTX PRO 6000（188 SMs）/ RTX 5090（170 SMs），SM120/SM121；native DSpark；DGX Spark GB10（SM121、48 SM）走 fallback。",
+      "config": "仅在 current_arch().is_sm(12) 且 window_size_left>=0、rows<=32、head_dim<=128、page_size%block_n==0、span>=2*block_n 时启用；splits=triton.cdiv(span+block_n-1,block_n)（qlen=8→10，qlen=1,BLOCK_N=64→17）；约束 ctas*splits<=sms。无新增用户开关。",
+      "gain": "GSM8K 1319 题（native DSpark，temperature 0）：92.87%→93.40%(+0.53pp)、257.2→236.1 s、2471→2487 tok/s(+0.65%)、mean_accept_len 3.751→3.686。kernel 微基准（RTX PRO 6000/5090 warm）：MXFP8 verify 1.09–1.37x、BF16 verify 1.23–1.54x、MXFP8/BF16 decode 1.13–1.21x；B=1,8k Median TPOT 3.62→3.57 ms(-1.38%)。",
+      "cost": "只在 SM120/SM121 且 B=1..2 生效，B>=3 与低 SM 的 SM121 回退到 baseline BLOCK_N=32，增益归零；端到端吞吐只涨 0.65%，主要是 kernel 级收益，不要按 kernel 倍数外推端到端。",
+      "pitfalls": {
+        "hit": "拿 kernel 1.5x 当端到端加速报；或在 GB10 48 SM / B=3 上测不到收益误判 PR 无效。",
+        "fix": "端到端以 GSM8K 的 2471→2487 tok/s 为准；kernel 数字须注明 warm/cold-L2 与 B/L；GB10 SM121 与 B>=3 设计上就是 1.00x fallback，不算回归。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/sgl-project/sglang/pull/53302",
+      "status": "实验性"
+    },
+    {
+      "line": "nvidia",
+      "family": "other",
+      "name": "SGLang · batch-1 投机解码循环削减 scheduler host work",
+      "mechanism": "batch=1 时 host 每步开销逼近 GPU step（GB300 上 DSpark 约 2.5 ms/step），本 PR 把 EnvField.get 改成进程级 memo（SGLANG_OPT_FREEZE_ENV_READS）、decode graph 的 num_token_non_padded 从 3 次 launch 降为一次 host count fill_、GraphSlot.head(n) 复用视图，减少每步 host 工作。不改草稿模型与接受判据。",
+      "engine": "SGLang",
+      "versions": "SGLang main（2026-11-28T01:22:34Z 合入）；GB300，DeepSeek-V4.1-Flash + DSpark block 5，attention TP8 + MoE TP4×EP2（两个 4 卡 tray），NVIDIA megakernel plugin + SGLANG_ENABLE_NV_*，--disable-flashinfer-autotune、固定 server seed；叠加 #50049 另测。",
+      "config": "opt-in SGLANG_OPT_FREEZE_ENV_READS=1（事件循环启动时 memo 化 EnvField.get，set/override/clear 仍清缓存）；decode registry 在 host count（global_num_token_non_padded_cpu）存在时用一次 fill_ 写本地槽；GraphSlot.head(n) 在缓冲与行数不变时复用上一视图。",
+      "gain": "GB300、batch1、ISL 8K/OSL 1K、模拟接受长度 3.51、固定路由：第一组 client step-time -24.4 µs/step（95%CI -33.2~-15.6，约 1%）；第二组更快栈（真实文本 8K、接受 3.51）：-209.9 µs/step（约 7.6%），per-token ITL -0.102 ms(-0.119~-0.085)。叠加 #50049 另测 -43.9 µs/step。精度 GSM8K-200 0.975→0.975、接受长度 3.0029 一致。",
+      "cost": "收益上界取决于 host loop 高出 GPU step 多少：第一组 host 只略慢于 GPU step，只省 1%；batch>1 或 GPU-bound 栈基本无收益。memo 化环境变量需靠 set/override/clear API 维护，绕过 API 直接改 os.environ 不失效。",
+      "pitfalls": {
+        "hit": "不开 --enable-deterministic-inference 时，main 自身两次 launch 在 batch8 就已不一致（4/8 vs 6/8），把 PR 的差异淹没在噪声里。",
+        "fix": "对比必须在 batch-invariant kernel（--enable-deterministic-inference）下做，输出才 token-id 级一致；step-time 用 A B B A 交错、每 launch 5 pass 报 95%CI，别用单次均值。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/sgl-project/sglang/pull/50032",
+      "status": "实验性"
+    },
+    {
       "line": "ascend",
       "family": "other",
       "name": "vllm-ascend · 通用配置与 16 token 硬上限",
@@ -1116,8 +1170,44 @@
       "evidence": "B",
       "url": "https://github.com/sgl-project/sglang/pull/52518",
       "status": "实验性"
+    },
+    {
+      "line": "ascend",
+      "family": "other",
+      "name": "vLLM-Ascend · xlite 图模式支持 EAGLE3/DFlash/DSpark 投机解码",
+      "mechanism": "XliteGraphConfig 的 gate 在 mtp/draft_model 之外新增 eagle3 / extract_hidden_states / dflash / dspark，XliteWrapper 为每个烘焙的 aux 层预分配 [max_tokens, hidden_size] buffer、经 forward_v2(aux_outputs=...) 传入并捕获图；让这几种投机方法在 xlite 后端跑通，不再被拒。",
+      "engine": "vLLM-Ascend (xlite)",
+      "versions": "复核栈 vllm 0.34.0 + CANN 9.3 + xlite master；CPU 侧契约验证 vllm 0.33.0 + xlite 0.2.0rc5；精度用 aisbench 416 题 ceval（batch_aisbench.py）。机型未查到（PR 未点名 A2/A3/950）。",
+      "config": "XliteGraphConfig gate 接受 6 种方法（拒绝 ngram，报错列 supported list）；xlite_graph_config.enabled 开启；示例 --specs 'eagle3:3:Qwen3-a3B_eagle3:{\"draft_tensor_parallel_size\":1}'、'dspark:7:dspark_qwen3_8b_block7'、'dflash:8:Qwen3-8B-DFlash-b16'、'extract_hidden_states:1:{\"draft_model_config\":{\"hf_config\":{\"eagle_aux_hidden_state_layer_ids\":[2,24,45]}}}'，--use-mrv2。无新增环境变量。",
+      "gain": "ceval 416 题精度对齐：extract_hidden_states:1 86.63、eagle3:3 85.51、dspark:7 80.61、dflash:8 80.68；xlite full/decode-only/aclgraph 三态精度最大差 1.93 点；drafter 平均接受长度 eagle3/dspark 比 native 高约 5–10%（相对）。吞吐加速倍数未查到（PR 只给精度与接受长度）。",
+      "cost": "extract_hidden_states 的 drafter 是 inert 的（接受率≈1.00，proposer/config 级问题，native 路径同样如此），配了几乎无投机收益且精度不受影响；每个 aux 层多占一个 [max_tokens, hidden_size] 捕获 buffer；gate 明确拒绝 ngram。",
+      "pitfalls": {
+        "hit": "以为 extract_hidden_states 开了就等于有 EAGLE 收益；该 drafter 接受率≈1.00，等于没投机；另 gate 会拒 ngram。",
+        "fix": "要真实投机收益选 eagle3/dspark/dflash；extract_hidden_states 先查 eagle_aux_hidden_state_layer_ids 的 proposer 配置；三态（full/decode-only/aclgraph）精度需各自跑一遍确认 ≤1.93 点漂移。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/23131",
+      "status": "实验性"
+    },
+    {
+      "line": "ascend",
+      "family": "other",
+      "name": "SGLang NPU · DSA indexer 在 Decode/Verify 分片（长上下文投机验证）",
+      "mechanism": "NPU 上 attention TP>1 时，把 DeepSeek Sparse Attention 的 indexer 请求按 rank 分片：每个 rank 给整请求打分、只发等大小的 Top-K tile，空 rank 加入集合通信；覆盖 eager 与 NPU Graph 的 Decode 和定宽 Verify，减少 Verify 阶段 indexer 耗时，代价是多一次 Top-K AllGather。",
+      "engine": "SGLang (NPU)",
+      "versions": "SGLang NPU（2026-11-28T06:55:28Z 合入）；GLM-5.2 W8A8 长上下文，20 层、native NEXTN、TP8、Verify graph BS8、两个活跃请求、256 输出 token，base commit 7b918366（含相同 prefill seed patch 与 warm prefix hit）；另测 tp16 gsm8k。",
+      "config": "attention TP>1 开启 request sharding（Decode 与定宽 Verify），eager 与 NPU Graph 均生效；每 rank 发等大小 Top-K tile，空 rank 入 collective。无新增用户级开关（随 attention TP>1 自动）。",
+      "gain": "GLM-5.2 W8A8、TP8：输入 256K 时 Mean TPOT 25.893→24.697 ms(-4.62%)、稳态输出 77.24→80.98 tok/s、Target Indexer 2.553→1.407 ms/step（+AllGather 0.116 ms/step）；输入 512K 时 TPOT 30.921→28.512 ms(-7.79%)、输出 64.68→70.15 tok/s、Indexer 4.820→2.460 ms/step；Profile step P50 25.653→24.457 / 30.544→28.105 ms。tp16 gsm8k 191/200（acc=0.955）。",
+      "cost": "多一次 Top-K AllGather（0.115–0.116 ms/step），只有长上下文（256K/512K）indexer 本身够重时才净赚；短上下文收益未给出。PR 标注 Latest PR Test (Base) :x: 失败，合入前 CI 状态需复核。",
+      "pitfalls": {
+        "hit": "在短上下文上开分片，AllGather 固定开销吃掉 indexer 省下的时间，反变慢；或忽略 base CI 失败信号。",
+        "fix": "仅在 attention TP>1 且长上下文（≥256K）场景启用，短上下文关掉对比；合入前确认 base CI 失败与改动无关；用 Mean TPOT 与 Indexer ms/step 两个口径同时核对，别只看稳态吞吐。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/sgl-project/sglang/pull/52068",
+      "status": "实验性"
     }
   ],
   "version": "v1",
-  "generated_at": "2026-11-28T09:02:12+08:00"
+  "generated_at": "2026-11-29T05:39:30+08:00"
 }
