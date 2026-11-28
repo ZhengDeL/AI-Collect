@@ -1,6 +1,6 @@
 {
   "version": "v1",
-  "generated_at": "2026-11-28T09:02:12+08:00",
+  "generated_at": "2026-11-29T05:39:29+08:00",
   "items": [
     {
       "id": "N1",
@@ -2868,6 +2868,132 @@
       },
       "url": "https://github.com/vllm-project/vllm-ascend/pull/23547",
       "status": "已验证",
+      "flag": "新增"
+    },
+    {
+      "id": "N64",
+      "line": "nvidia",
+      "name": "vLLM MooncakeConnector 修 sender worker 队头阻塞（PD 分离 KV 发送）",
+      "scenario": [
+        "S2"
+      ],
+      "layers": [
+        "L2",
+        "L4"
+      ],
+      "engine": "vLLM 主线 MooncakeConnector prefill 侧 ZMQ sender listener：每个 pull 请求派发给独立受跟踪 asyncio.Task，取代固定 2*num_workers(=20) 个 _sender_worker 协程；RDMA 实际并发仍由 ThreadPoolExecutor(max_workers=num_sender_workers) 限制",
+      "gain": "2×H200 400Gbps NDR RoCEv2 Qwen3-8B 1P1D(num_workers=10, long-prefill-token-threshold=256, ABBA 4腿×3波):short-prompt KV handoff gap(t_first_token - t_prefill_done) p50 3140.1→57.7ms(-98.2%/54.4×)、p95 3216.2→61.8ms(-98.1%/52.0×);E2E TTFT p50 3492.5→443.8ms(-87.3%/7.87×)、p95 3617.4→510.0ms(-85.9%/7.09×);long-prompt TTFT p50 4757.9→4758.2ms(+0.01%不变);test_mooncake_connector.py 160 passed，新增 HoL test 在 main TimeoutError 失败/本 PR 通过",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "仅当 >2*num_workers(默认20) 并发 pull 且多个 prefill in-flight 才触发；并发低时无收益",
+        "consist": "只改发送调度不改传输数据面，token 正确性不变；确定性回归测试在 main 失败/PR 通过",
+        "block": "修的正是 ready KV send 被 in-flight prefill 阻塞的队头等待；不阻塞 decode 步",
+        "engine_change": "改 MooncakeConnector sender listener 的 task 派发，不改 RDMA 数据面；需 Mooncake RDMA + 400Gbps 环境验证",
+        "active": "2026-11-28 created；base 37ee9b5d / PR 61e1c856；2×H200 真实实测"
+      },
+      "url": "https://github.com/vllm-project/vllm/pull/70461",
+      "status": "已验证",
+      "flag": "新增"
+    },
+    {
+      "id": "N65",
+      "line": "nvidia",
+      "name": "vLLM KV Offload 用 prefetch hint 提前触发搬运（不等请求到达）",
+      "scenario": [
+        "S1",
+        "S3"
+      ],
+      "layers": [
+        "L2"
+      ],
+      "engine": "vLLM 主线 offloading connector + BlockPool：agenthint.prefetch v1.0 payload={block_hashes}，pin_blocks_by_hash(#70491) 预留→无请求上下文 copy→publish→release",
+      "gain": "#70245 的 consumer 半，依赖 #70491：prefetch 在 metadata build 的 _drain_prefetch_hints 内完成、copy 并入当步 worker batch；14 passed(test_prefetch)+10 passed(test_prefetch_integration)；has_pending_push_work 报 pending hint 使 idle engine 继续 step 直到 copy 落地；未给端到端吞吐数字",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "仅识别 action=agenthint.prefetch/version=1.0 的非空 block_hashes，其他类型/空列表忽略；前缀已 resident 或池拒绝(max_fraction)则不加载",
+        "consist": "以 chunk 末块 hash 为 key，丢弃从未 keyed 的尾部 partial chunk；同前缀重复 in-flight 去重防 strand",
+        "block": "copy 跑在 PREFETCH_REQ_ID=\"kv-prefetch\" 下，worker 完成路径跳过它、不会 resume 不存在请求；后到的请求直接命中 prefix cache 不等待",
+        "engine_change": "需 #70491；经 bind_gpu_block_pool 钩子接入(13 行)，无新 config/env/CLI、不改 vllm/v1/ 下文件",
+        "active": "2026-11-28 created；tested commit 2aa7bd01；无 GPU serving 数字故标在读"
+      },
+      "url": "https://github.com/vllm-project/vllm/pull/70499",
+      "status": "在读",
+      "flag": "新增"
+    },
+    {
+      "id": "N66",
+      "line": "nvidia",
+      "name": "vLLM 调度 KV 空洞修复与私有混合重放",
+      "scenario": [
+        "S1",
+        "S4"
+      ],
+      "layers": [
+        "L1",
+        "L2"
+      ],
+      "engine": "vLLM 主线 scheduler：KV hole repair 经普通模型 forward 调度；混合模型 park 父请求→内部 private prefill→只采纳重生成的 attention-hole blocks→保留健康 recurrent state 与 suffix 恢复",
+      "gain": "draft，依赖 #68657 及 #68139/#68140/#68377：101 focused CPU regression passed(38 scheduler/cache/aggregation + 63 Holemiss production-evidence/compatibility)，macOS arm64 Python3.12.16 torch2.14.0 --noconftest；无 GPU serving/编译执行/数值对比，不声称吞吐",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "仅 supported full-depth attention repair；replay KV 不发布、抑制 client 输出与外部 cache 操作；校验 transfer generation/支持 group/private ownership 后才采纳",
+        "consist": "修的正是 attention-hole(KV 空洞/前缀缺失)一致性；冲突解决保留 M-RoPE delta 与 rank-attributed Holemiss 证据",
+        "block": "复用普通 scheduler token admission 与 block-pool ownership，普通流量可共享执行；invalid/stalled replay 取消或回退",
+        "engine_change": "draft 未 ready；存储级 failed-range 记账与外部写回属配套 LMCache PR，不在本 PR",
+        "active": "2026-11-28 created；head 838c12ca；AI 辅助、human line-by-line review 未完成"
+      },
+      "url": "https://github.com/vllm-project/vllm/pull/70496",
+      "status": "在读",
+      "flag": "新增"
+    },
+    {
+      "id": "A53",
+      "line": "ascend",
+      "name": "vLLM-Ascend GLM-5.3-Flash packed MXFP4 主 KV cache（CMP-only 混合量化稀疏 MLA）",
+      "scenario": [
+        "S1",
+        "S4"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "engine": "vLLM-Ascend --kv-cache-dtype mxfp4(Ascend only,uint8 存储+自定义 dispatch)：主 KV 1024→320B/token，11 层全注意力走 ops-transformer mixed_quant_sparse_flash_mla(quant_mode=4,ori_kv=None)，kpool indexer 供 top-k；cache 写 kv_compress_epilog(quant_mode=nope_rope_fp4_bf16,group=16)",
+      "gain": "4×Ascend950DT TP4+EP 32k 0.9：主 KV 1024→320B/token，KV pool 2,362,026→4,766,780 tokens(~2.0×)、并发 72.08×→145.47×；graph vs eager decode 6.7→14.8 tok/s、16k prefill 7.2→3.3s(图模式对比非优化前后)；GPQA-diamond 73.2%(145/198,8192 budget,answer rate 87.4%)；CMP-only K=512/1024/2051/2176 max abs err ~6e-4 vs CPU 参考",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "kpool indexer 供 top-k 位置；需 SFA/kpool indexer 模型，无 indexer 直接拒绝；与 C8/TurboQuant packed cache 互斥",
+        "consist": "writer layout 对 kernel contract 字节精确(BF16 共享指数 scale bit-identical，nibble 差异仅 E2M1 ties)；CMP-only 数值 max abs err ~6e-4",
+        "block": "走 graph 路径减少 launch；PR 未给是否阻塞 decode 步的独立结论(graph vs eager decode 提升属图模式收益)",
+        "engine_change": "Ascend only 新 dtype；需 CANN 9.3.0+ 匹配 ops-transformer(qm4 DSL+MXFP4 writer)+release-note fragment；要求 qk_rope_head_dim=0 且 kv_lora_rank=512",
+        "active": "2026-11-28 created；release-branch port NPU E2E(17→28020 prompt 零错误)，main port py_compile/ruff clean"
+      },
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/23607",
+      "status": "已验证",
+      "flag": "新增"
+    },
+    {
+      "id": "A54",
+      "line": "ascend",
+      "name": "vLLM-Ascend HiSparse A5 冷页 Decode 在 FULL ACLGraph 重放",
+      "scenario": [
+        "S4"
+      ],
+      "layers": [
+        "L2",
+        "L1"
+      ],
+      "engine": "vLLM-Ascend HiSparseConnector + FULL_DECODE_ONLY + MTP5：为合格 A5 请求形状捕获独立 cold FULL graph(Resolver→Host Gather→physical QSFA)，8×Ascend950DT TP8/EP GLM-5.3-Flash W8A8 MXFP8",
+      "gain": "8×950DT C1 cold：32K/1K TPOT original ON 36.363→candidate 3.673ms(接近 OFF 3.481ms)、128K/1K 70.205→7.504ms(OFF 7.061ms)；32K/1K ITL 211.360→21.351ms；两轮均 1024 token id 与 OFF 全一致、各 854,432 Resolver misses/451,140,096B refill bytes(8 ranks)；353 focused CPU tests passed；resident 路径 C1/C8 吞吐/TTFT 变化在 ±2.4% 内；cold 吞吐仍比 OFF 低 4.33%/6.97%",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "仅 A5 standalone 单请求(HiSparseConnector+FP8 KV+indexer+FULL_DECODE_ONLY+MTP5+max-num-seqs 1+关 prefix cache 和 async scheduling)；社区并置配置保留 resident paged 路径",
+        "consist": "冷页 refill greedy seed1024 两轮各生成 1024 token、token id 与 OFF 逐字节一致；graph test 在 base 失败(仅 capture 一个 descriptor)/candidate 通过",
+        "block": "目标是把 Target 从 Eager 拉回 FULL graph；refill graph 在 graph stream 上先解析 device row 地址，同步并释放 graph 后才 unregister mapped Host 内存",
+        "engine_change": "draft stacked on #23264@41f3ca40a(又依赖 #23263)；父 PR 落地后需 sync + requalification",
+        "active": "2026-11-28 created；baseline 41f3ca40a / candidate a514f649b；OpenAI Codex 辅助实现与验证"
+      },
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/23689",
+      "status": "在读",
       "flag": "新增"
     }
   ]
