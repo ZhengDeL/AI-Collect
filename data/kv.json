@@ -1,6 +1,6 @@
 {
   "version": "v1",
-  "generated_at": "2026-11-29T05:39:29+08:00",
+  "generated_at": "2026-11-30T05:36:15+08:00",
   "items": [
     {
       "id": "N1",
@@ -2994,6 +2994,130 @@
       },
       "url": "https://github.com/vllm-project/vllm-ascend/pull/23689",
       "status": "在读",
+      "flag": "新增"
+    },
+    {
+      "id": "N67",
+      "line": "nvidia",
+      "name": "Mooncake Store 本地 GDS 副本（bounded I/O + 安全 extent 复用）",
+      "scenario": [
+        "S1",
+        "S3"
+      ],
+      "layers": [
+        "L3",
+        "L2"
+      ],
+      "engine": "Mooncake Store 本地 GDS replica：本地 GPU client 经 TENT 把 KV block 写到自己 NVMe 文件的对齐 extent；贡献零分布式 DRAM 的 client 也能服务 GDS-only 对象；读优先内存副本，owner 经 Store heartbeat 保活 GDS 注册",
+      "gain": "79 targeted native tests passed(random/GDS storage/master/HA/client buffer/TENT transport)；NVIDIA A30 CUDA12.9 ext4 NVMe 硬件回归：同路径重建文件+复用 key/offset/size，旧 descriptor 与仅改 generation 的 descriptor 均返回 INVALID_REPLICA、未提交 cuFile I/O、GPU 8192B 目标未被改动，有效 descriptor 逐字节读出新 payload；3 进程测试杀主 master 后备 master 恢复元数据并拒绝错误 generation、heartbeat 恢复可见性读回 8192B；两个连续 Qwen3-0.6B worker 共用一个 master 同 backing path 零分布式 DRAM，各冷跑 31/31 KV key miss、清本地前缀缓存后各从 SSD 读全 31 key、复用 502 prompt token 中的 496 且输出 token 一致",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "读优先内存副本，仅无 memory replica 时走 GDS；零分布式 DRAM client 只服务 GDS-only 对象，前缀命中取决于本地 SSD 上有无对应 extent",
+        "consist": "写前采样非零 64-bit generation，truncation 前换代；master 用 write epoch + allocation ID 对账最终 RPC 结果未知的写；熵失败保留原文件字节；master 恢复后 owner 重发原 generation，防止读到重建前旧数据",
+        "block": "从 active TENT GDS transport 读有效 I/O batch depth 限流提交，释放 buffer/批资源前 drain 已提交 I/O；GDS 属后台分层，不占 decode 关键路径",
+        "engine_change": "需 TENT GDS transport + cuFile + 对齐 NVMe；配置与重启语义文档化；从 #3491(commit 3265a67c) port 到新 Store 基、回应 RFC #3786；8 个 commit 待作者 DCO sign-off",
+        "active": "created 2026-11-29T12:39:49Z，非 draft，P2；OpenAI Codex 辅助移植/回归；A30 硬件实测+79 native tests，Sphinx 文档构建通过"
+      },
+      "url": "https://github.com/kvcache-ai/Mooncake/pull/5947",
+      "status": "已验证",
+      "flag": "新增"
+    },
+    {
+      "id": "N68",
+      "line": "nvidia",
+      "name": "Mooncake Store 前台 SSD 读 payload 复用于 promotion（opt-in）",
+      "scenario": [
+        "S3"
+      ],
+      "layers": [
+        "L3"
+      ],
+      "engine": "Mooncake Store：前台 LOCAL_DISK 读(BatchGet/BatchGetLocal)的 payload 经有界 FIFO handoff map 交给后台 promotion，避免同一对象从 SSD 读两次；零 RPC wire 变更",
+      "gain": "物理企业 NVMe 3 组交替匹配 A/B(OFF→ON×3，aarch64 4×3.5T HWE72P453T8L007N)：Mode A 默认 buffered I/O——ssd_read_ops 80.0→42.0(-47.5%)、ssd_read_bytes 160→84MiB(-47.5%)、payload 复用 38/40(95%)、前台 get p50/p95 1.49/2.52→1.47/2.33ms(-1.3%/-7.5%)、E2E 至 40/40 promoted 721.93→530.33ms(-26.5%)；Mode B io_uring+O_DIRECT——NVMe DMA read_bytes 162.68→98.55MiB(-39.42%)、ssd_read_ops 80→48(-40%)、复用 32/40(80%均值/100%峰值)、前台 get p50/p99 1.35/24.97→1.36/16.96ms(p99 -32.1%)；12 次全 40/40 promoted 且字节一致；6 单测+config/metrics/teardown 全 PASS",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "opt-in 默认 false(MOONCAKE_OFFLOAD_REUSE_FOREGROUND_READ_FOR_PROMOTION)；仅 TE-registered 整对象 BatchGet/BatchGetLocal 发布 handoff，Partial BatchGetRanges 永不发布；promotion 由 --promotion_on_hit 或 prefetch 触发才用到",
+        "consist": "epoch-stamped 条目在 RemoveAll/UnmapKeys/RemoveDeadBuckets 失效；BatchOffload 只失效写入/覆盖 key，水位驱逐只在真删 key 时失效；PromoteOneKeyFromLocalDisk 二次校验 GetObjectDataSize+epoch，promotion 失败不影响前台读、miss 回退 LoadBatchShared",
+        "block": "后台 promotion 复用前台读 payload，零 RPC 变更；shared_ptr 持到 PromotionWrite 完成(release-by-completion)独立于前台别名释放；前台 get p50 基本不变(-1.3%)",
+        "engine_change": "新增 config(MOONCAKE_OFFLOAD_PROMOTION_REUSE_MAX_BYTES 默认 64MiB)与 SsdMetric 计数；需重编译 Mooncake Store、master 开 --promotion_on_hit；draft 未合入",
+        "active": "created 2026-11-29T04:06:32Z，draft，P2，回应 #5458 Track 2；企业 NVMe 双模式 A/B 实测"
+      },
+      "url": "https://github.com/kvcache-ai/Mooncake/pull/5944",
+      "status": "在读",
+      "flag": "新增"
+    },
+    {
+      "id": "N69",
+      "line": "nvidia",
+      "name": "Mooncake PG 同机 KV 传输 chunk 走 NVLink peer copy（legacy collective 路径）",
+      "scenario": [
+        "S3"
+      ],
+      "layers": [
+        "L2",
+        "L4"
+      ],
+      "engine": "mooncake-pg legacy collective 路径：同机 GPU communicator 经 Transfer Engine device P2P API 导出接收 buffer、在 enqueue stream 上用 copy kernel 把本 rank 分片直接写入同机 peer 接收 buffer，跨机分片仍走 TE RDMA；MOONCAKE_PG_NVLINK_COPY=auto|on|off 控制",
+      "gain": "8×NVIDIA H20 NVSwitch/driver580/PyTorch2.11.0+cu128，4×400Gb/s RoCE：相对父提交 a4eb4ab7，8-128MiB collectives 单机 8 ranks 快 2.6-4.7×、双机 8+8 ranks 快 1.5-2.2×；2/4 ranks 单机 8-128MiB 快 2.6-4.2×/2.6-3.9×；≤32KiB 0.95-1.4×；NCCL 仍全面更快(双机 128MiB all_reduce 快 70×)；正确性 fp32/bf16/int32 各尺寸 2+2/4+4/8+8 ranks 0 wrong elements；注：这是 KV 传输引擎层集合通信提速，非端到端 TTFT 收益",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "auto 仅映射有 peer access + native atomics 的 NVLink peer，PCIe-only 仍走 TE；同机按 kernel boot ID 判定，跨容器不共享 CUDA IPC 会每 peer 失败一次再回退 TE",
+        "consist": "每 peer version 检查 + worker 重发陈旧 copy 漏发分片；kept import 上限于 2 个/peer(64MiB)防占死对方 32MiB buffer；copy kernel 启动失败则整 chunk 回退 TE",
+        "block": "copy kernel 在 collective enqueue stream 上、须等 worker 过 AWAITING_READERS 后运行；同机分片无需 loopback flag，但每 chunk 增一次 GPU-host handshake；完成判定仍依赖发往其他 rank 的 flag",
+        "engine_change": "stacked on #5887(未 merge，需先合入再 rebase)；新增 MOONCAKE_PG_NVLINK_COPY 开关；需 H20 NVSwitch + 400Gbps RoCE 环境；CUDA 构建下非法值直接拒绝建 communicator",
+        "active": "created 2026-11-29T07:16:27Z，非 draft，11 commits stacked on #5887；6 runs/arm 单机、3 runs/arm 双机 shuffle 实测"
+      },
+      "url": "https://github.com/kvcache-ai/Mooncake/pull/5945",
+      "status": "在读",
+      "flag": "新增"
+    },
+    {
+      "id": "A55",
+      "line": "ascend",
+      "name": "vLLM-Ascend KV Pool 每步批量化 layerwise Memcache save 准备",
+      "scenario": [
+        "S1",
+        "S3"
+      ],
+      "layers": [
+        "L2"
+      ],
+      "engine": "vLLM-Ascend AscendStore KV Pool：把 model forward 前的 layerwise Memcache save 准备从逐 request/逐 cache group 的 existence+allocation 调用改为跨 worker step 批量收集 save candidate、批量存在性检查与分配、按 public key 指派单一 writer",
+      "gain": "8×Ascend950DT Qwen4Exp W8A8 共置 prefill/decode TP8/DP1/EP8 eager 8192 max batched tokens，每配置 80 请求 131072 input/1 output 并发16：mean save prep per active rank-step——B 单层前缀 6.476→2.097ms、C layerwise offload 单前缀 11.178→3.166ms、D layerwise offload+开启 HBM prefix caching 32 前缀 10.889→2.851ms；输入吞吐 78,224→78,711(+0.62%)/77,481→78,206(+0.94%)/76,899→77,594(+0.90%)；TTFT 24.529→24.367/24.730→24.503/24.913→24.692s；80 请求全成功、cache-hit 数逐配置对齐；27 focused worker tests passed；byte audit 单请求 warm 183,480 共享 range 全匹配",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "共置 prefill/decode 且多请求共享同一 scheduler step 时收益明显；共享 public key 指派单 writer，非写 rank 保留 private snapshot",
+        "consist": "失败的非 offload 分配延后重试后续 candidate、保留既有 offload 失败路径；并发运行 byte audit 在 prefill 调度、GDN restore endpoint key 及部分后层 KV 上出现分歧，同 host 固定调度下字节等价待验，故为 draft",
+        "block": "save 准备在 model forward 前批量完成，load 准备仍在 save 分配之前，降低 host 侧 prep 不占 decode 计算",
+        "engine_change": "共享 Memcache worker 代码，现有配置即走优化路径；rebase 到 a710af3a5 后 git diff --check 过；draft，无自动化性能回归测试",
+        "active": "created 2026-11-29T10:43:03Z，draft，related #21262/#23007；8×950DT 实测 save prep 降 3-3.5×，但端到端吞吐仅 +0.6-0.9%"
+      },
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/23755",
+      "status": "在读",
+      "flag": "新增"
+    },
+    {
+      "id": "A56",
+      "line": "ascend",
+      "name": "vLLM-Ascend MemCache layerwise 复用 GVA range 并早提交首层 load",
+      "scenario": [
+        "S4"
+      ],
+      "layers": [
+        "L2"
+      ],
+      "engine": "vLLM-Ascend MemCache layerwise 传输路径：每请求 layerwise GVA 边界只算一次、同 cache layout/复用策略的跨层复用 block range；首层 GVA 地址与 read lease 就绪即异步提交 L0 load，首 attention 层仍等传输完成，load 与剩余 host 准备重叠",
+      "gain": "Ascend 950DT TP8/EP8 Qwen4Exp 128K Offload E2E 并发32 每配置160请求，8K chunk 结果：TTFT P50/P95——main 21.924/22.337s，A(range复用)21.959/22.407(-0.16%/-0.31%)，B(早L0 load)21.880/22.288(+0.20%/+0.22%)，C(A+B)21.891/22.320(+0.15%/+0.08%)；输入吞吐 188,804→188,168(-0.34%)/189,249(+0.24%)/189,046(+0.13%) token/s，差异均在 0.3% 以内、作者注明单次测量不构成稳定收益；AscendStore/MultiConnector CPU 单测 r198 A 1382/B 1390/C 1391 passed(各 12 skipped)；vLLM 0.33.0rc1.dev1434",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "仅同 cache layout 且 buffer reuse policy 相同的层可复用 GVA range；首层 load 早提交需 connector metadata 就绪 + 安全 target-slot ownership 才启用",
+        "consist": "首 attention 层仍等传输完成；两 commit 刻意分离(range 复用 / L0 早提交及覆盖)，便于回滚定位",
+        "block": "L0 load 异步提交后与剩余 host 准备重叠，减少首层 host prep 延迟，但首 attention 仍阻塞等数据",
+        "engine_change": "无新配置，改现有 MemCache layerwise 传输路径；16K/64K 矩阵与 profiling 仍在进行未报，非 draft",
+        "active": "created 2026-11-29T17:19:40Z，非 draft，8K 档已出数但收益不显著(C +0.13%)，CPU 单测全过"
+      },
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/23772",
+      "status": "已验证",
       "flag": "新增"
     }
   ]
