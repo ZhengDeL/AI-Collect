@@ -1,9 +1,9 @@
 {
  "schema_version": "1.0",
- "generated_at": "2026-11-28T09:31:49+08:00",
+ "generated_at": "2026-11-29T09:30:16+08:00",
  "counts": {
-  "nodes": 253,
-  "edges": 274
+  "nodes": 258,
+  "edges": 279
  },
  "views": [
   {
@@ -12754,6 +12754,338 @@
    "updated_by": "案例"
   },
   {
+   "id": "case/20261129-01",
+   "type": "case",
+   "name": "DeepSeek-V4.1-Flash W4A8 开…",
+   "one_line": "PD 分离（PCP>1 + SWA 重放 + MegaMoe）：symmetric buffer 只按 1128 行分配却收到 2048 行",
+   "why": "DeepSeek-V4.1-Flash W4A8 开 PCP4+swa-bounded-replay+MegaMoe 后 P 侧 8 worker 全崩：symmetric buffer 只按 1128 行分配却收到 2048 行",
+   "principle": "未查到",
+   "stack": [
+    "ascend"
+   ],
+   "domains": [
+    "parallel"
+   ],
+   "engines": [
+    "vllm-ascend"
+   ],
+   "hardware_scope": [
+    "A2 / 910B / 910B3"
+   ],
+   "gain": [
+    {
+     "metric": "吞吐",
+     "value": "未给（崩溃场景）",
+     "source": "https://github.com/vllm-project/vllm-ascend/issues/23695",
+     "evidence": "B"
+    },
+    {
+     "metric": "显存/内存",
+     "value": "原文给启动日志：MegaMoe sym buffer max_recv_token_num=54144（num_max_tokens_per_rank=1128, ep_world_size=8, num_topk=6, expert_per_rank=48）；热修到 2048 后 max_recv_token_num=98304、sym buffer 约 2.2 GiB，P 侧 KV 需压到 4.9 GB 才不 OOM",
+     "source": "https://github.com/vllm-project/vllm-ascend/issues/23695",
+     "evidence": "B"
+    }
+   ],
+   "pitfalls": [
+    {
+     "hit": "ValueError: MegaMoe received 2048 tokens per rank, but its symmetric buffer was allocated for at most 1128. Increase max_num_batched_tokens or disable fused MC2.",
+     "fix": "根因：#22453 的 compact PCP decoder replay 在 prefix 命中时对每个 PCP rank 跑全局保留窗（max_num_seqs*sliding_window=16*128=2048），而 set_mc2_tokens_capacity() 用 get_pcp_profile_num_tokens() 只按 PCP 局部分片算 1128（max_replicated_query=1+5=6、replicated_tokens=min(4096,16*6)=96、profile=min(4096, 96+ceil(4000/4)+2*16)=1128），#14439 的硬校验因此逐 worker 抛错　修法：原文验证：把 capacity floor 抬到 2048 可跑通，但 sym buffer 涨到约 2.2 GiB、KV 要降到 4.9 GB；上游修复方向应为让容量同时纳入 replay 窗口"
+    },
+    {
+     "hit": "8 个 P worker 全部 abort，18 次报错；EngineCore: RuntimeError: Worker failed with error 'MegaMoe received 2048 tokens per rank...'",
+     "fix": "根因：同一根因在 EngineCore 侧二次抛出　修法：同上；D 侧 DP8×TP1 不受影响，可据此快速定位是 P 侧 MC2 容量而非集群问题"
+    },
+    {
+     "hit": "构建版本回归：r167 正常、r198 必崩",
+     "fix": "根因：#21985 与 #22453 交互回归　修法：回退到早于 #22453 的镜像（r167，2026-11-24）可避开"
+    }
+   ],
+   "maturity": "experimental",
+   "urls": [
+    "https://github.com/vllm-project/vllm-ascend/issues/23695"
+   ],
+   "evidence": "B",
+   "status": "candidate",
+   "tags": [
+    "实战案例",
+    "昇腾"
+   ],
+   "changelog": [
+    {
+     "date": "",
+     "change": "收录自案例库"
+    }
+   ],
+   "updated_at": "2026-11-22",
+   "updated_by": "案例"
+  },
+  {
+   "id": "case/20261129-02",
+   "type": "case",
+   "name": "Kimi-K3 W4A8 四机 TP16/DP4/E…",
+   "one_line": "多机多卡 + chunked prefill 精度：跨 chunk 的请求 hidden states 必现 NaN，根因 new_empty 未初始化 block_residual",
+   "why": "Kimi-K3 W4A8 四机 TP16/DP4/EP64 开 chunked prefill：跨 chunk 的请求 hidden states 必现 NaN，根因 new_empty 未初始化 block_residual",
+   "principle": "未查到",
+   "stack": [
+    "ascend"
+   ],
+   "domains": [
+    "parallel"
+   ],
+   "engines": [
+    "vllm-ascend"
+   ],
+   "hardware_scope": [
+    "A3 / 910C / 910_93（原文写 Ascend 910 A3）"
+   ],
+   "gain": [
+    {
+     "metric": "精度",
+     "value": "NaN 场景；修复后单 chunk 负载与修前 bitwise 一致（11.922 / 12.033 / 11.911 / 11.648）",
+     "source": "https://github.com/vllm-project/vllm-ascend/issues/23685",
+     "evidence": "B"
+    },
+    {
+     "metric": "显存/内存",
+     "value": "修复代价为每次 forward 一次 (tokens × ~8 × hidden) 的 memset，原文称可忽略",
+     "source": "https://github.com/vllm-project/vllm-ascend/issues/23685",
+     "evidence": "B"
+    }
+   ],
+   "pitfalls": [
+    {
+     "hit": "hidden states 从第二个 chunk 的写入区起出现 NaN（无异常抛出，短 prompt 冒烟测试全过）",
+     "fix": "根因：kimi_k3.py 用 hidden_states.new_empty(...) 分配 block_residual；PP1/首段 forward 时 residual is None，copy_ 不执行，张量是未初始化内存；随后 attn_res_fwd 的 prev_valid_blocks 从该张量读历史槽 → 垃圾值进残差流 → 后续层 NaN　修法：new_empty 改 new_zeros（显式「无历史块」语义），一行修复；同时覆盖 residual 宽度不足时尾部槽未初始化的情形"
+    },
+    {
+     "hit": "修复后 context > 2× chunk size（3+ chunk）仍 NaN",
+     "fix": "根因：另一处缺陷在 attn_res_fwd 算子的跨 chunk 状态（prev_valid_blocks / block_write_idx），非模型代码　修法：未修复；原文按 32768/65536 与 8192 预算分别定界出「2×chunk 以内干净」的经验边界"
+    },
+    {
+     "hit": "非确定性排查干扰：该 NaN 是逐请求确定性出现，与并发无关",
+     "fix": "根因：分配点未初始化而非竞态　修法：原文给 5 行探针：层循环内 if hidden_states.isnan().any().item(): print(layer_idx, num_computed_tokens)"
+    }
+   ],
+   "maturity": "experimental",
+   "urls": [
+    "https://github.com/vllm-project/vllm-ascend/issues/23685"
+   ],
+   "evidence": "B",
+   "status": "candidate",
+   "tags": [
+    "实战案例",
+    "昇腾"
+   ],
+   "changelog": [
+    {
+     "date": "",
+     "change": "收录自案例库"
+    }
+   ],
+   "updated_at": "2026-11-22",
+   "updated_by": "案例"
+  },
+  {
+   "id": "case/20261129-03",
+   "type": "case",
+   "name": "Qwen3.8-27B + DFlash2 按官方示…",
+   "one_line": "投机解码（DFlash2 + ACL Graph）：文档配置直接拒绝启动，强开 V2 挂 911 s，强开 V1 首请求 MTE 非法地址",
+   "why": "Qwen3.8-27B + DFlash2 按官方示例起服：文档配置直接拒绝启动，强开 V2 挂 911 s，强开 V1 首请求 MTE 非法地址",
+   "principle": "未查到",
+   "stack": [
+    "ascend"
+   ],
+   "domains": [
+    "serving"
+   ],
+   "engines": [
+    "vllm-ascend"
+   ],
+   "hardware_scope": [
+    "A2 / 910B / 910B4（原机 8 卡 910B4-1，实验用 4 卡）"
+   ],
+   "gain": [
+    {
+     "metric": "精度",
+     "value": "未给（原文明确不声称修好 K=8 乱码问题）",
+     "source": "https://github.com/vllm-project/vllm-ascend/issues/23687",
+     "evidence": "B"
+    },
+    {
+     "metric": "延迟",
+     "value": "起服耗时：文档配置约 48 s 后退出；强制 V2 挂死 911 s 被 watchdog 杀；enforce_eager workaround 起服 310 s",
+     "source": "https://github.com/vllm-project/vllm-ascend/issues/23687",
+     "evidence": "B"
+    }
+   ],
+   "pitfalls": [
+    {
+     "hit": "WARNING [mrv2_utils.py:126] Model Runner V2 does not yet support dflash2 graph; using the V1 model runner instead. → Value error, Model Runner V1 does not support: DFlash candidate-head drafts",
+     "fix": "根因：vllm_ascend/patch/platform/patch_use_v2_model_runner.py 的 _ASCEND_V1_SUPPORTED_FEATURES 仍写 \"dflash2 drafts\"，而 vLLM v0.32.0 把特性名改成 \"DFlash candidate-head drafts\"，字符串不再匹配，拒绝改由上游抛出　修法：修字符串会让 V1 重新接受 DFlash2，但 V1 路径仍崩（见下条）——原文明确要求「白名单与 selector 修复必须一起落」或整条删除并给可操作报错"
+    },
+    {
+     "hit": "VLLM_USE_V2_MODEL_RUNNER=1：四个 worker 在 profile run 全死，引擎不退出、不 ready，watchdog feed timeout，911 s 后被杀；RuntimeError: Worker failed with error 'Forward context is not set. Please use set_forward_context...'",
+     "fix": "根因：speculator.propose → _generate_draft → _score_candidates → candidate_selector → get_forward_context 链路缺 forward context　修法：未修复；原文建议文档直接写明 v0.32.0rc* 需 enforce_eager"
+    },
+    {
+     "hit": "VLLM_USE_V2_MODEL_RUNNER=0 且把 V1 校验 no-op 后：首请求 500，errcode (0x800000) errorStr: MTE accesses an invalid GM address，RuntimeError: ACL stream synchronize failed, error code:507011",
+     "fix": "根因：plog 定位 fault kernel = MatMulV2_ND_ND_FP16_FP16_false_true_all_98513（CandidateSelector 独立编译的 capture 期输入指针失效），与 #18111 / #18046 同缺陷　修法：workaround：--speculative-config 加 \"enforce_eager\": true，起服 310 s、探针请求全 200"
+    }
+   ],
+   "maturity": "experimental",
+   "urls": [
+    "https://github.com/vllm-project/vllm-ascend/issues/23687"
+   ],
+   "evidence": "B",
+   "status": "candidate",
+   "tags": [
+    "实战案例",
+    "昇腾"
+   ],
+   "changelog": [
+    {
+     "date": "",
+     "change": "收录自案例库"
+    }
+   ],
+   "updated_at": "2026-11-22",
+   "updated_by": "案例"
+  },
+  {
+   "id": "case/20261129-04",
+   "type": "case",
+   "name": "DeepSeek-V4.1-Flash 在 950P…",
+   "one_line": "A5 长上下文 PCP 显存：36 万 token 多模态请求把 21.13 GiB 卡在待复用，rank0 可用 HBM 只剩 1.93 GiB",
+   "why": "DeepSeek-V4.1-Flash 在 950PR 上 PCP4 prefill：36 万 token 多模态请求把 21.13 GiB 卡在待复用，rank0 可用 HBM 只剩 1.93 GiB",
+   "principle": "未查到",
+   "stack": [
+    "ascend"
+   ],
+   "domains": [
+    "parallel",
+    "multimodal"
+   ],
+   "engines": [
+    "vllm-ascend"
+   ],
+   "hardware_scope": [
+    "A5 / 950PR / ascend950pr_9599（原文写 Four Ascend 950PR NPUs）"
+   ],
+   "gain": [
+    {
+     "metric": "精度",
+     "value": "未给（各臂均 HTTP 200，未比对输出）",
+     "source": "https://github.com/vllm-project/vllm-ascend/issues/23666",
+     "evidence": "B"
+    },
+    {
+     "metric": "延迟",
+     "value": "未给（原文只报显存）",
+     "source": "https://github.com/vllm-project/vllm-ascend/issues/23666",
+     "evidence": "B"
+    },
+    {
+     "metric": "显存/内存",
+     "value": "32K 基线：rank0 最低可用 HBM 1.93 GiB、峰值时待释放合计 21.13 GiB；TASK_QUEUE_ENABLE=0：1.92 / 21.12；关 DSA 多流：2.36 / 21.13；每层 attention 后 npu.synchronize()：22.66 / 0；16K 同 KV 预算：17.47 / 10.62",
+     "source": "https://github.com/vllm-project/vllm-ascend/issues/23666",
+     "evidence": "B"
+    }
+   ],
+   "pitfalls": [
+    {
+     "hit": "超长多模态 prefill 把显存压到 rank0 只剩 1.93 GiB 可用，逼近 OOM",
+     "fix": "根因：wq_b（ops/cv_linear.py:160）与 packaged sparse MLA attn_out（ops/packaged_attention.py:585）的大块（各约 512 MiB）在 DSA 多流 overlap 下迟迟不归还，累计 21.13 GiB 处于 free_requested　修法：原文验证的唯一有效手段是每个 attention forward 后 torch.npu.synchronize()（降到 0 待释放，但牺牲 overlap）；作者建议改成有界提交窗口或事件围栏的 MLA 输出缓冲池"
+    },
+    {
+     "hit": "调 TASK_QUEUE_ENABLE=0 或关 DSA 多流都几乎无改善（21.12 / 21.13 GiB）",
+     "fix": "根因：瓶颈不是队列或流并行开关，而是临时缓冲复用时机　修法：不要再在这两个开关上试；直接同步或改缓冲池"
+    },
+    {
+     "hit": "production OOM 触发未验证",
+     "fix": "根因：原文用合成请求（361,072 token / 34 图 / 零缓存命中）做单次剖面　修法：作者建议按同并发补 P throughput / P95 TTFT / 输出正确性对照"
+    }
+   ],
+   "maturity": "experimental",
+   "urls": [
+    "https://github.com/vllm-project/vllm-ascend/issues/23666"
+   ],
+   "evidence": "B",
+   "status": "candidate",
+   "tags": [
+    "实战案例",
+    "昇腾"
+   ],
+   "changelog": [
+    {
+     "date": "",
+     "change": "收录自案例库"
+    }
+   ],
+   "updated_at": "2026-11-22",
+   "updated_by": "案例"
+  },
+  {
+   "id": "case/20261129-05",
+   "type": "case",
+   "name": "DyntraLB 暂停请求不还 MRv2 slot",
+   "one_line": "调度（DyntraLB）+ PD 分离：max_num_seqs=2 时 worker 立即 AssertionError: No free indices，对端 DP rank 无限挂起",
+   "why": "DyntraLB 暂停请求不还 MRv2 slot：max_num_seqs=2 时 worker 立即 AssertionError: No free indices，对端 DP rank 无限挂起",
+   "principle": "未查到",
+   "stack": [
+    "ascend"
+   ],
+   "domains": [
+    "parallel",
+    "serving"
+   ],
+   "engines": [
+    "vllm-ascend"
+   ],
+   "hardware_scope": [
+    "A5 / 950 / 950DT / ascend950dt_9582（单卡 96 GB HBM）"
+   ],
+   "gain": [
+    {
+     "metric": "吞吐",
+     "value": "未给（崩溃场景）",
+     "source": "https://github.com/vllm-project/vllm-ascend/issues/23593",
+     "evidence": "B"
+    }
+   ],
+   "pitfalls": [
+    {
+     "hit": "AssertionError: No free indices（vllm/v1/worker/gpu/states.py:99）",
+     "fix": "根因：_lb_pause_request() 把 request 置 PREEMPTED 但故意不释放 KV，也不加入 reset_preempted_req_ids → scheduler_output.preempted_req_ids 为空；MRv2 的 finish_requests() 只按 finished|preempted 释放 req_states 槽，被暂停请求一直占槽；DyntraLB 随后按 max_num_seqs 补入新请求，free_indices 耗尽　修法：未修复；修法方向是把 lb-paused 请求同步进 reset_preempted_req_ids 或让 worker 感知暂停态"
+    },
+    {
+     "hit": "DP>1 时对端 rank 在 shm_broadcast.py:878 无限挂起",
+     "fix": "根因：单 rank 崩后同步广播无超时　修法：未修复；排障时先看谁先 AssertionError，别等对端"
+    },
+    {
+     "hit": "CPU UT 全部通过（tests/ut/core/test_dyntra_lb_scheduler.py:974 甚至断言 request_id not in reset_preempted_req_ids）",
+     "fix": "根因：UT 只测 scheduler、不驱动 MRv2 的 RequestStates　修法：补「scheduler+MRv2 联合」用例：暂停请求占槽 + 同 step 补入到满"
+    }
+   ],
+   "maturity": "experimental",
+   "urls": [
+    "https://github.com/vllm-project/vllm-ascend/issues/23593"
+   ],
+   "evidence": "B",
+   "status": "candidate",
+   "tags": [
+    "实战案例",
+    "昇腾"
+   ],
+   "changelog": [
+    {
+     "date": "",
+     "change": "收录自案例库"
+    }
+   ],
+   "updated_at": "2026-11-22",
+   "updated_by": "案例"
+  },
+  {
    "id": "engine/vllm",
    "name": "vLLM",
    "alias": [
@@ -16073,6 +16405,36 @@
    "to": "engine/vllm-ascend",
    "type": "runs_on",
    "note": "A2 910B3 + driver 26.2 在 vLLM-Ascend 上实跑"
+  },
+  {
+   "from": "case/20261129-01",
+   "to": "engine/vllm-ascend",
+   "type": "runs_on",
+   "note": "DeepSeek-V4.1-Flash W4A8 开… 在 vLLM-Ascend 上实跑"
+  },
+  {
+   "from": "case/20261129-02",
+   "to": "engine/vllm-ascend",
+   "type": "runs_on",
+   "note": "Kimi-K3 W4A8 四机 TP16/DP4/E… 在 vLLM-Ascend 上实跑"
+  },
+  {
+   "from": "case/20261129-03",
+   "to": "engine/vllm-ascend",
+   "type": "runs_on",
+   "note": "Qwen3.8-27B + DFlash2 按官方示… 在 vLLM-Ascend 上实跑"
+  },
+  {
+   "from": "case/20261129-04",
+   "to": "engine/vllm-ascend",
+   "type": "runs_on",
+   "note": "DeepSeek-V4.1-Flash 在 950P… 在 vLLM-Ascend 上实跑"
+  },
+  {
+   "from": "case/20261129-05",
+   "to": "engine/vllm-ascend",
+   "type": "runs_on",
+   "note": "DyntraLB 暂停请求不还 MRv2 slot 在 vLLM-Ascend 上实跑"
   },
   {
    "from": "engine/vllm",
