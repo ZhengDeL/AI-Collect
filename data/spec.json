@@ -1,5 +1,5 @@
 {
-  "date": "2026-11-29",
+  "date": "2026-11-30",
   "items": [
     {
       "line": "nvidia",
@@ -722,6 +722,60 @@
       "status": "实验性"
     },
     {
+      "line": "nvidia",
+      "family": "other",
+      "name": "SGLang · Hopper DSpark verify attention 远 key 免 mask + bias 预取",
+      "mechanism": "全局层 verify（qlen>1、无 window）的 Triton _decode_partials kernel：把 >=rel_extent(1024) 之外的 key 走无 bias gather/无 mask 的 64-key interior tile（_interior_tile），masked 循环按 tile 提前一拍 gather bias（_bias_tile，2 stage，maxnreg=232）；16/32 row、>64 row、decode 与滑窗层保持 main 路径与启动参数。只改 kernel，不改接受判据。",
+      "engine": "SGLang",
+      "versions": "SGLang main（main 2544c9ac34 → 本 PR 35932ee94b）；8×H200，Inkling-2-Small，TP8/EP8，attention-backend fa4，bf16，page-size 128，DSPARK，max-running-requests 64；MXFP8 cache（#51926）与 SM120 设计上走 main 路径。",
+      "config": "python -m sglang.launch_server --model-path thinkingmachines/Inkling-2-Small --tp 8 --ep 8 --attention-backend fa4 --dtype bfloat16 --page-size 128 --speculative-algorithm DSPARK --max-running-requests 64 --grammar-backend xgrammar --enable-multimodal --reasoning-parser inkling --tool-call-parser inkling2；无新增用户开关，kernel 内按 padded rows(qlen*group) 自动选 64/32/16 row 路径。",
+      "gain": "kernel 微基准（1×H200 CUDA graph replay，TP8 rank=6Q/1KV head，8-token verify，vs main）：32K keys batch64 2.22x、128K batch1 2.38x、8K batch64 2.00x、64 keys 1.12–1.14x；8×H200 GSM8K 1319题 greedy 88.70%→88.86%，DSpark accept len 基本不变（64×32K 6.87/6.90、16×128K 6.68/6.60）；单 kernel 测试 10 passed。",
+      "cost": "全局层 verify 输出与 main 非 bitwise 相同（FP32 求和顺序与 bf16 P 舍入变化），对 float64 参考 max-abs error 为 main 的 0.83–1.29x（中位 1.00x）；GSM8K 22 题仅 main 对/24 题仅本 PR 对；共享 helper 会让滑窗 verify 慢 1.7% 故 masked 循环保持 inline；MXFP8/SM120 未计时。",
+      "pitfalls": {
+        "hit": "误把 kernel 2.2x 当端到端加速报，或在 MXFP8/SM120 上测不到收益就判 PR 无效。",
+        "fix": "端到端以 GSM8K 88.70→88.86% 为准、accept len 两臂对齐；kernel 数字注明 TP rank/batch/keys 与 CUDA graph replay；MXFP8 cache 与 SM120 设计上走 main 路径不算回归。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/sgl-project/sglang/pull/53096",
+      "status": "实验性"
+    },
+    {
+      "line": "nvidia",
+      "family": "other",
+      "name": "SGLang · QSA 一个请求 4 个 verify row 共享压缩 key 读取",
+      "mechanism": "SM107(Rubin) 上 target verification 四 draft row（page size 16、head dim 128、BF16/FP8 index cache、64–380 rows 可被 4 整除）改为按请求分组打分：32 CTA/请求组，每个 key tile 一次读取供 4 个 query row 用；indexer head 数与 MMA zero padding 分开传，row<=512 compressed blocks 仍走 per-row skip。其余 shape/arch 保持 #43463 路径，按 row 数选择故 CUDA-graph safe。",
+      "engine": "SGLang",
+      "versions": "SGLang main（在 #43463 之后）；VR200 Rubin SM107，Qwen3.8-Flash-Next-NVFP4，TP1，FP8 KV cache，NEXTN MTP（3步、4 draft token），CUDA graphs on。",
+      "config": "按 row count 自动启用（64–380 且 %4==0、page_size 16、head_dim 128、SM107）；无新增用户开关；BF16/FP8 index cache 均支持；其它 shape 与架构保持 #43463 路径。",
+      "gain": "scorer kernel CUDA graph replay（µs，main→本 PR）：BF16 128rows/64K 140.3→42.2、BF16 256rows/64K 206.2→80.7、BF16 128rows/8K 11.9→4.4、FP8 256rows/64K 174.6→76.0；decode step（baseline→PR→baseline）：64并发/64K 18.14→17.23→18.00 ms(−4.6%)、28/64K −2.8%、64/8K −2.0%、28/8K −1.1%；scorer logits 与现有 kernel 位完全相同（1–384 rows×2K–256K、256 组真实长度/padding、BF16/FP8）。",
+      "cost": "只覆盖 4 draft row + SM107 + 特定 row 数区间，其它 shape 无收益；CI Base/Extra/AMD 全 Skipped（需 maintainer /tag-and-rerun-ci），无正式单测、靠 standalone bitwise 验证；无端到端吞吐倍数（只给 decode step ms）。",
+      "pitfalls": {
+        "hit": "把 scorer kernel 3x 当端到端加速，或在非 SM107 / draft row≠4 的场景期待收益。",
+        "fix": "端到端以 decode step −1.1%~−4.6% 为准；确认 page_size16/head_dim128/SM107/rows%4==0 才生效；CI Skipped 状态须自己跑 bitwise+graph replay 再上生产。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/sgl-project/sglang/pull/46631",
+      "status": "实验性"
+    },
+    {
+      "line": "nvidia",
+      "family": "other",
+      "name": "TensorRT-LLM · KDA MTP replay 替代 fused verify（recurrent state 检查点重放）",
+      "mechanism": "在既有 fused verify（trtllm::kda_mtp_decode）旁新增第二套验证设计并在支持处设为默认：每请求保留 recurrent checkpoint + 最多 16 行 K/U(Δ规则更新)/累计逐通道衰减 G 的接受历史；kda_mtp_replay 每层一次 CuTe DSL launch，融合 Conv4 更新、从 checkpoint+history 重建每 token 状态（不物化 128×128 state）、评估新候选，两侧 checkpoint 都不写；采样后一次 kda_mtp_commit 推进所有层 Conv 窗口与 history 长度。支持 BF16/FP32 recurrent state。",
+      "engine": "TensorRT-LLM",
+      "versions": "TRT-LLM main；B200（kernel 基准，FP32 state，69 层 CUDA graph）、GB300（E2E，Helix16 与 GLM-5.3-Flash FP8 TP4/EP4）；Kimi K3 与 GLM-5.3-Flash 经 create_kda_replay_state 选择；SM100/SM103（SM107 MXFP8 epilogue 不适用）、head_size=128、conv width 4、<=8 token/step。",
+      "config": "支持处默认启用 replay（_util._uses_kda_mtp_replay 把模型 eligibility 传给 manager 与 cache cost 估计）；fallback 到 fused verify 条件：modeling_v2 draft-records engine、NGram(host drafter)、stochastic rounding、非 SM100/SM103、非 BF16、head size≠128、conv width≠4、>8 token/step；replay 页跨挂起保留不 flush。",
+      "gain": "kernel（B200 µs/layer，Fused→Replay ratio）：H96/T=4/B16 68.51→53.33(0.78)、B256 938.82→786.55(0.84)、H96/T=6/B64 266.83→214.82(0.81)、H64/T=4/B16 48.31→37.60(0.78)；B>=4 时 replay 0.56–0.96x fused，B1–2 且 T>=4 时 1.01–1.18x。E2E：GB300 Helix16 B4 MTP7 accept2.84 128.03→128.18 tok/s(+0.12%)；GLM-5.3-Flash FP8 GSM8K 1319题 replay 92.30/accept3.389/102.9s vs fused 93.06/3.386/120.3s vs no-spec 90.60/152.5s。",
+      "cost": "E2E 提升极小（+0.12%），GSM8K replay 92.30 略低于 fused 93.06（都过阈值、accept len 一致）；B=1–2 且 T>=4 时 replay 反比 fused 慢；实现复杂（独立 replay/commit state 管理）；fallback 条件多。",
+      "pitfalls": {
+        "hit": "只看 kernel 0.78x 就宣布端到端 22% 加速，或在 B=1 低并发、NGram/modeling_v2 上期待 replay 收益。",
+        "fix": "端到端以 GB300 +0.12%、GLM wall 102.9s vs 120.3s 为准；确认 SM100/SM103+BF16+head128+conv4+<=8token 才走 replay；NGram/modeling_v2/stochastic-rounding 会自动回退 fused verify。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/NVIDIA/TensorRT-LLM/pull/19848",
+      "status": "实验性"
+    },
+    {
       "line": "ascend",
       "family": "other",
       "name": "vllm-ascend · 通用配置与 16 token 硬上限",
@@ -1206,8 +1260,44 @@
       "evidence": "B",
       "url": "https://github.com/sgl-project/sglang/pull/52068",
       "status": "实验性"
+    },
+    {
+      "line": "ascend",
+      "family": "other",
+      "name": "vLLM-Ascend · grammar 裁空全部 MTP draft 时保留 GDN 循环状态",
+      "mechanism": "修复 MTP 验证后 GDN 状态选择：结构化输出（#17837）经 grammar 校验后请求无 draft token（draft count=0），下一步 one-token decode 仍须按上一个 accepted-token 计数选循环状态。Upstream Model Runner V2 把 eligible decode 即使 draft=0 也归为 speculative row，本 PR 让 Ascend V2 元数据对齐该契约、保留零 draft runtime row 在 GDN speculative 路径，静态图捕获 dummy row 仍走原 decode 路由。无 FLA kernel 改动。",
+      "engine": "vLLM-Ascend",
+      "versions": "vLLM main commit c410543d9ffff03f5f6c4a8c0ae1d3ad082c4a15；A3 匹配镜像 source revision；GDN + MTP + 结构化输出 grammar backend。机型点名 A3。",
+      "config": "无需新增开关；触发条件为 MTP 验证后 grammar 把全部 draft 裁掉（draft count=0）且下一步 one-token decode；修复在 metadata 层，改 V2 speculative-row 分类与 GDN state-index 选择。",
+      "gain": "正确性修复非加速，无吞吐倍数；验证：A3 镜像上 builder/recurrent-index/dispatch/V2 runner 测试 325 passed（上游对齐改动前），one-NPU ragged reproducer 返回 [1,1,5,5,5,5]（预期），最终改动过 Python 语法编译与 git diff --check。",
+      "cost": "pre-commit 因 A3 容器内 GitHub 不可达无法初始化；当前 source/dependency 对上完整单测留给 CI；只验证 indexing 路径而非完整服务流；无 serving 吞吐数字。",
+      "pitfalls": {
+        "hit": "以为这是性能 PR 期待吞吐提升，或在 grammar 未裁空 draft 的场景验证不到差异就判 PR 无效。",
+        "fix": "按正确性修复验收：确认结构化输出 + MTP draft 被裁空场景输出不再乱码/重复；对照 reproducer [1,1,5,5,5,5]；完整服务流需 CI 补测。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/18612",
+      "status": "实验性"
+    },
+    {
+      "line": "ascend",
+      "family": "other",
+      "name": "SGLang NPU · DeepSeek-V4.1 A5 PD 的 QLI/QSLI 共享 index KV",
+      "mechanism": "Ascend A5 上 DeepSeek V4.1 把 paged FP4 index key 与 E8M0 scales 分开为 QLI 存，QSLI 原先要再打包一份拷贝。Ascend PD transport 已注册独立 key/scale buffer，让两个 indexer 在 prefill/decode 共用同一份数据，去掉第二次 prologue 写入与 lazy packed cache；并允许 Ascend transfer backend 用于 NPU 静态 DSpark PD（两侧 CP=1、DCP=1）。属显存/传输优化非验证算法。",
+      "engine": "SGLang (NPU)",
+      "versions": "SGLang NPU；Ascend A5，DeepSeek-V4.1，QLI/QSLI，CP=1/DCP=1；依赖 sgl-kernel-npu split-PA QSLI（commit 66c3363）与 companion PR sgl-kernel-npu#1093。",
+      "config": "静态 DSpark PD + Ascend transfer backend，两个 worker CP=1、DCP=1；需先合入 sgl-kernel-npu split-PA QSLI 依赖；无新增用户级开关。",
+      "gain": "8 个算子 case 全过；Ascend DSpark PD 配置检查本地通过；集成 A5 PD 完成 GPQA Diamond 90.4%；Base CI 绿（Run #46127573286）。无吞吐倍数（省第二份 index KV 打包拷贝/显存）。",
+      "cost": "依赖外部 sgl-kernel-npu PR（#1093）与特定 commit，未合则无法启用、回退双拷贝；AMD ROCm CI 为 :x:；无端到端吞吐数字，只验证精度与配置检查。",
+      "pitfalls": {
+        "hit": "只装 sglang 侧改动、漏了 sgl-kernel-npu split-PA QSLI 依赖，QLI/QSLI 无法共享。",
+        "fix": "先合 sgl-kernel-npu#1093（含 commit 66c3363）再启用；确认两 worker CP=1/DCP=1 + Ascend transfer backend；AMD CI :x: 与本次 NPU 改动无关，但上生产前仍需本地核。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/sgl-project/sglang/pull/53222",
+      "status": "实验性"
     }
   ],
   "version": "v1",
-  "generated_at": "2026-11-29T05:39:30+08:00"
+  "generated_at": "2026-11-30T05:36:37+08:00"
 }
