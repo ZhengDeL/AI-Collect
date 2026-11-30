@@ -1,9 +1,9 @@
 {
  "schema_version": "1.0",
- "generated_at": "2026-11-29T09:30:16+08:00",
+ "generated_at": "2026-11-30T09:30:15+08:00",
  "counts": {
-  "nodes": 258,
-  "edges": 279
+  "nodes": 263,
+  "edges": 284
  },
  "views": [
   {
@@ -13086,6 +13086,368 @@
    "updated_by": "案例"
   },
   {
+   "id": "case/20261130-01",
+   "type": "case",
+   "name": "GLM-5.4 MTP5 的 INT8 lightn…",
+   "one_line": "投机解码算子（QLI）：P50 中位降 23.73%，B10 降 34.59%，HBM 流量 2.776→1.392 GB/次",
+   "why": "GLM-5.4 MTP5 的 INT8 lightning indexer 在 A3 上用 TileLang 重写：P50 中位降 23.73%，B10 降 34.59%，HBM 流量 2.776→1.392 GB/次",
+   "principle": "未查到",
+   "stack": [
+    "ascend"
+   ],
+   "domains": [
+    "parallel"
+   ],
+   "engines": [
+    "vllm-ascend"
+   ],
+   "hardware_scope": [
+    "A3 / 910C / 910_93（davinci 910_9362 die）"
+   ],
+   "gain": [
+    {
+     "metric": "精度",
+     "value": "80 个 batch 全部通过 eager/replay 一致性，19,440 个 query row 与原生有序索引完全一致；B1/B10 另用 CPU score oracle 校验",
+     "source": "https://github.com/vllm-project/vllm-ascend/pull/23706",
+     "evidence": "B"
+    },
+    {
+     "metric": "吞吐",
+     "value": "未给（算子级延迟，非服务吞吐）",
+     "source": "https://github.com/vllm-project/vllm-ascend/pull/23706",
+     "evidence": "B"
+    },
+    {
+     "metric": "延迟",
+     "value": "P50（AscendC→TileLang，µs）：B1 102.64→101.18（+1.42%）、B2 153.59→141.20（+8.07%）、B10 616.97→403.58（34.59%）、B11 655.55→461.30（29.63%）、B20 980.09→750.19（23.46%）、B40 1946.83→1492.19（23.35%）、B80 3902.88→2974.28（23.79%）；P90 同步下降；中位降幅 23.73%",
+     "source": "https://github.com/vllm-project/vllm-ascend/pull/23706",
+     "evidence": "B"
+    },
+    {
+     "metric": "显存/内存",
+     "value": "B80 每次 QLI 调用的 HBM 流量估算 2.776→1.392 GB；物理 MBU 44.44%→29.24%；QK MFU 24.42%→32.05%",
+     "source": "https://github.com/vllm-project/vllm-ascend/pull/23706",
+     "evidence": "B"
+    },
+    {
+     "metric": "utilization",
+     "value": "物理 MBU 按每 die 1600 GB/s 实测带宽折算；QK MFU 按名义 540.672 TOPS 峰值折算（仅计 QK 运算）",
+     "source": "https://github.com/vllm-project/vllm-ascend/pull/23706",
+     "evidence": "B"
+    }
+   ],
+   "pitfalls": [
+    {
+     "hit": "打包调度（packed schedule）在 B20–80 上 MBU 反而从 44% 降到 29%",
+     "fix": "根因：TileLang 版把 2048-token tile 分到 20 个 Cube 核并做双缓冲，单次调用的 HBM 读写总量下降（2.776→1.392 GB），MBU 分母不变所以占比降　修法：这不是退化：看 P50 与绝对流量；原文明确要求同时报 MBU 与流量，不能只拿 MBU 比"
+    },
+    {
+     "hit": "top-k 合并时 4 行组与 2 行组的并列名次可能与原生顺序不同",
+     "fix": "根因：并行 merge 的 stable 性　修法：TileLang 实现对并列保留原生有序语义，并用 19,440 行与 CPU oracle 对照验证"
+    },
+    {
+     "hit": "本地 format.sh ci 在 Windows 依赖 bootstrap 阶段中断",
+     "fix": "根因：与算子无关的 CI 环境问题　修法：原文只跑 Ruff / CPU fixture / score oracle / 配对计时聚合等定向检查，未声称全量 CI 通过"
+    }
+   ],
+   "maturity": "experimental",
+   "urls": [
+    "https://github.com/vllm-project/vllm-ascend/pull/23706"
+   ],
+   "evidence": "B",
+   "status": "candidate",
+   "tags": [
+    "实战案例",
+    "昇腾"
+   ],
+   "changelog": [
+    {
+     "date": "",
+     "change": "收录自案例库"
+    }
+   ],
+   "updated_at": "2026-11-22",
+   "updated_by": "案例"
+  },
+  {
+   "id": "case/20261130-02",
+   "type": "case",
+   "name": "DeepSeek-V4.1 Engram 表移到主机…",
+   "one_line": "显存与主机内存卸载（Engram）：A5 单节点 TPOT 38.183→38.030 ms（−0.40%），每 rank 权重日志 71.10→53.44 GB",
+   "why": "DeepSeek-V4.1 Engram 表移到主机内存：A5 单节点 TPOT 38.183→38.030 ms（−0.40%），每 rank 权重日志 71.10→53.44 GB",
+   "principle": "未查到",
+   "stack": [
+    "ascend"
+   ],
+   "domains": [
+    "parallel"
+   ],
+   "engines": [
+    "sglang"
+   ],
+   "hardware_scope": [
+    "A5 / 950PR / ascend950pr_9599（A3 另有一组 1P1D/2P1D）"
+   ],
+   "gain": [
+    {
+     "metric": "精度",
+     "value": "A3 W8A8/W4A8 各 197/200 GSM8K；W4A8 P-shared/D 独立 2P1D 首 200 题首过 196/200（98.0%）；A5 200 题 × 3 轮 + 固定 128 token × 5 轮，HBM 与 offload 均为 200/200 响应、固定批每次 25,600 token",
+     "source": "https://github.com/sgl-project/sglang/pull/53791",
+     "evidence": "A"
+    },
+    {
+     "metric": "吞吐",
+     "value": "A3 W4A8 单机 offload 相对 HBM +7.22%~+17.66%（C32–128）；A5 实测为延迟口径（见下）",
+     "source": "https://github.com/sgl-project/sglang/pull/53791",
+     "evidence": "A"
+    },
+    {
+     "metric": "延迟",
+     "value": "A5 固定输出 TPOT 38.183 ms/token（HBM）vs 38.030 ms/token（offload），−0.40%；请求加权均值随负载见原文表",
+     "source": "https://github.com/sgl-project/sglang/pull/53791",
+     "evidence": "A"
+    },
+    {
+     "metric": "显存/内存",
+     "value": "启动 Load weight end：71.10 GB/rank（HBM）→ 53.44 GB/rank（offload），每 rank 少 17.66 GB；host pool 每 owner 23 GiB × 8 owner",
+     "source": "https://github.com/sgl-project/sglang/pull/53791",
+     "evidence": "A"
+    }
+   ],
+   "pitfalls": [
+    {
+     "hit": "A3 上历史 W8A8 全 HBM TP16-per-engine 1P1D 在 Prefill 阶段直接 OOM",
+     "fix": "根因：Engram 表整表驻 HBM，P 侧没有容量　修法：改 host offload 后 1P1D/2P1D 跑通；但原文强调成功回退用的是 TP32 混合引擎拓扑，不能当纯存储对比"
+    },
+    {
+     "hit": "A5 期望 offload 更快，实测只快 0.40%",
+     "fix": "根因：主机侧 gather 路径本身更短，但端到端被计算与通信掩盖　修法：原文明确该特性卖点是容量与放置灵活性，不是速度；不要拿它当加速手段"
+    },
+    {
+     "hit": "多引擎各自一份 host 表导致主机内存翻倍",
+     "fix": "根因：表所有权与计算角色耦合　修法：用 pool.owner_ranks 让零容量 consumer 只映射读取；独立表用独立 store，别和 KV transfer 配置混用"
+    },
+    {
+     "hit": "独立重启/成员替换后的共享表一致性",
+     "fix": "根因：未实现　修法：原文标为 future work，不要当成已支持"
+    }
+   ],
+   "maturity": "experimental",
+   "urls": [
+    "https://github.com/sgl-project/sglang/pull/53791"
+   ],
+   "evidence": "A",
+   "status": "candidate",
+   "tags": [
+    "实战案例",
+    "昇腾"
+   ],
+   "changelog": [
+    {
+     "date": "",
+     "change": "收录自案例库"
+    }
+   ],
+   "updated_at": "2026-11-22",
+   "updated_by": "案例"
+  },
+  {
+   "id": "case/20261130-03",
+   "type": "case",
+   "name": "DeepSeek-V4.1-Flash W4A8 1…",
+   "one_line": "PD 分离启动顺序：P 先起必炸 KV 传输（`KV Cache sending/receiving failed`），先起 D 并等 /health 才通",
+   "why": "DeepSeek-V4.1-Flash W4A8 1P1D：P 先起必炸 KV 传输（`KV Cache sending/receiving failed`），先起 D 并等 /health 才通",
+   "principle": "未查到",
+   "stack": [
+    "ascend"
+   ],
+   "domains": [
+    "parallel"
+   ],
+   "engines": [
+    "vllm-ascend"
+   ],
+   "hardware_scope": [
+    "A2 / 910B / 910B3"
+   ],
+   "gain": [
+    {
+     "metric": "精度",
+     "value": "未给（原文只验证 KV 为真跨节点传输而非重算）",
+     "source": "https://github.com/vllm-project/vllm-ascend/issues/23766",
+     "evidence": "B"
+    }
+   ],
+   "pitfalls": [
+    {
+     "hit": "KV Cache sending/receiving failed；经官方 proxy 的请求全部 500（与 #22402 报的症状一致）",
+     "fix": "根因：P 侧 Mooncake sender 在 D 就绪前完成 KV connector 初始化 → 连接超时；连接器没有就绪容忍，失败后后续所有请求都失败　修法：实测可行：先起 decode，等 /health 通过后再起 prefill；原文请求上游加 kv_sender_connect_timeout_s / kv_sender_ready_retry（默认 30–60 s）"
+    },
+    {
+     "hit": "症状看起来像网络故障",
+     "fix": "根因：日志只说 KV 发送/接收失败，不带启动竞态信息　修法：按启动顺序与 D 的 /health 时间线核对；建议上游加 INFO 级 retry 日志"
+    }
+   ],
+   "maturity": "experimental",
+   "urls": [
+    "https://github.com/vllm-project/vllm-ascend/issues/23766"
+   ],
+   "evidence": "B",
+   "status": "candidate",
+   "tags": [
+    "实战案例",
+    "昇腾"
+   ],
+   "changelog": [
+    {
+     "date": "",
+     "change": "收录自案例库"
+    }
+   ],
+   "updated_at": "2026-11-22",
+   "updated_by": "案例"
+  },
+  {
+   "id": "case/20261130-04",
+   "type": "case",
+   "name": "SGLang NPU 上 head_dim=256 …",
+   "one_line": "SGLang NPU KV cache 写入与 FIA 布局",
+   "why": "SGLang NPU 上 head_dim=256 的 FIA decode 从 768.9 µs 降到 408.7 µs（1.88×），alloc_extend 的 Triton JIT 变体 32→1",
+   "principle": "未查到",
+   "stack": [
+    "ascend"
+   ],
+   "domains": [
+    "serving"
+   ],
+   "engines": [
+    "sglang"
+   ],
+   "hardware_scope": [
+    "A2 / 910B / 910B（原文只写 Ascend NPU）"
+   ],
+   "gain": [
+    {
+     "metric": "精度",
+     "value": "原文勾选 accuracy/speed benchmark 已提供，但正文未贴精度表",
+     "source": "https://github.com/sgl-project/sglang/pull/53841",
+     "evidence": "B"
+    },
+    {
+     "metric": "延迟",
+     "value": "head_dim=256 FIA decode kernel 延迟（NPUGraph 内，BSH→TND）768.9 µs → 408.7 µs，1.88× 更快",
+     "source": "https://github.com/sgl-project/sglang/pull/53841",
+     "evidence": "B"
+    },
+    {
+     "metric": "显存/内存",
+     "value": "未给（改动的动机之一是避免编译图内存增长）",
+     "source": "https://github.com/sgl-project/sglang/pull/53841",
+     "evidence": "B"
+    }
+   ],
+   "pitfalls": [
+    {
+     "hit": "use_fia=True 时 K/V 两次 npu_scatter_nd_update_，而 use_fia=False 只需一次融合 _npu_reshape_and_cache",
+     "fix": "根因：同一块 [num_pages,page_size,head_num,head_dim] 物理存储被拆成两次写；当初关融合是为了避免编译图内存增长　修法：对称 FP16/BF16 且 head_dim==v_head_dim 时走融合；非对称与量化布局保留旧路径，零行 launch 跳过"
+    },
+    {
+     "hit": "alloc_extend 在 num_new_pages>=200 时回落到 naive，且按 2 的幂特化 → 变长预热最多 32 次 BiSheng Triton JIT",
+     "fix": "根因：特化键含 token 数、batch 与 16B 对齐的 free_pages 切片；num_new_pages 还要 .item() 同步　修法：改用动态循环 BLOCK_EXTEND（2048），do_not_specialize free_page_ptr，并在有 seq_lens_cpu/prefix_lens_cpu 时用 get_num_new_pages 在 CPU 算"
+    },
+    {
+     "hit": "head_dim=256 的 decode 固定走 BSH，prefill/target_verify 走 TND",
+     "fix": "根因：未按 CANN FIA 的 128 页对齐 tiling 路由　修法：page_size%128==0 且 GQA 比合规时走 BSND；page_size=1/64（混合 Mamba/GDN RadixCache）保持 TND"
+    }
+   ],
+   "maturity": "experimental",
+   "urls": [
+    "https://github.com/sgl-project/sglang/pull/53841"
+   ],
+   "evidence": "B",
+   "status": "candidate",
+   "tags": [
+    "实战案例",
+    "昇腾"
+   ],
+   "changelog": [
+    {
+     "date": "",
+     "change": "收录自案例库"
+    }
+   ],
+   "updated_at": "2026-11-22",
+   "updated_by": "案例"
+  },
+  {
+   "id": "case/20261130-05",
+   "type": "case",
+   "name": "Qwen4Exp 128K offload 在 95…",
+   "one_line": "KV 池 layerwise 传输：早提交 L0 只把 TTFT P50 提快 0.20%、吞吐 +0.24%，不足以证明收益",
+   "why": "Qwen4Exp 128K offload 在 950DT 上做 8K 分块 A/B：早提交 L0 只把 TTFT P50 提快 0.20%、吞吐 +0.24%，不足以证明收益",
+   "principle": "未查到",
+   "stack": [
+    "ascend"
+   ],
+   "domains": [
+    "parallel"
+   ],
+   "engines": [
+    "vllm-ascend"
+   ],
+   "hardware_scope": [
+    "A5 / 950DT / ascend950dt_9582"
+   ],
+   "gain": [
+    {
+     "metric": "精度",
+     "value": "单测：AscendStore/MultiConnector CPU 套件 A 1382 / B 1390 / C 1391 通过，各 12 skipped",
+     "source": "https://github.com/vllm-project/vllm-ascend/pull/23772",
+     "evidence": "B"
+    },
+    {
+     "metric": "吞吐",
+     "value": "输入吞吐 main 188,804 token/s；A 188,168（−0.34%）；B 189,249（+0.24%）；C 189,046（+0.13%）",
+     "source": "https://github.com/vllm-project/vllm-ascend/pull/23772",
+     "evidence": "B"
+    },
+    {
+     "metric": "延迟",
+     "value": "TTFT P50/P95（s）：main 21.924/22.337；A 21.959/22.407（−0.16%/−0.31%）；B 21.880/22.288（+0.20%/+0.22%）；C 21.891/22.320（+0.15%/+0.08%）",
+     "source": "https://github.com/vllm-project/vllm-ascend/pull/23772",
+     "evidence": "B"
+    }
+   ],
+   "pitfalls": [
+    {
+     "hit": "改动在 8K 分块上只有 0.3% 级差异，单跑无法判定收益",
+     "fix": "根因：host 侧准备时间被传输/计算掩盖　修法：原文自陈「单次测量不足以证明稳定收益」，16K/64K 矩阵与 profiling 仍在进行，未报完成"
+    },
+    {
+     "hit": "A 变体（范围复用）在小批量上反而略慢（−0.16%/−0.31%）",
+     "fix": "根因：复用逻辑的额外判断在短分块上不划算　修法：与 B（早提交 L0）合并成 C 才回正；单独上 A 不划算"
+    }
+   ],
+   "maturity": "experimental",
+   "urls": [
+    "https://github.com/vllm-project/vllm-ascend/pull/23772"
+   ],
+   "evidence": "B",
+   "status": "candidate",
+   "tags": [
+    "实战案例",
+    "昇腾"
+   ],
+   "changelog": [
+    {
+     "date": "",
+     "change": "收录自案例库"
+    }
+   ],
+   "updated_at": "2026-11-22",
+   "updated_by": "案例"
+  },
+  {
    "id": "engine/vllm",
    "name": "vLLM",
    "alias": [
@@ -16435,6 +16797,36 @@
    "to": "engine/vllm-ascend",
    "type": "runs_on",
    "note": "DyntraLB 暂停请求不还 MRv2 slot 在 vLLM-Ascend 上实跑"
+  },
+  {
+   "from": "case/20261130-01",
+   "to": "engine/vllm-ascend",
+   "type": "runs_on",
+   "note": "GLM-5.4 MTP5 的 INT8 lightn… 在 vLLM-Ascend 上实跑"
+  },
+  {
+   "from": "case/20261130-02",
+   "to": "engine/sglang",
+   "type": "runs_on",
+   "note": "DeepSeek-V4.1 Engram 表移到主机… 在 SGLang 上实跑"
+  },
+  {
+   "from": "case/20261130-03",
+   "to": "engine/vllm-ascend",
+   "type": "runs_on",
+   "note": "DeepSeek-V4.1-Flash W4A8 1… 在 vLLM-Ascend 上实跑"
+  },
+  {
+   "from": "case/20261130-04",
+   "to": "engine/sglang",
+   "type": "runs_on",
+   "note": "SGLang NPU 上 head_dim=256 … 在 SGLang 上实跑"
+  },
+  {
+   "from": "case/20261130-05",
+   "to": "engine/vllm-ascend",
+   "type": "runs_on",
+   "note": "Qwen4Exp 128K offload 在 95… 在 vLLM-Ascend 上实跑"
   },
   {
    "from": "engine/vllm",
