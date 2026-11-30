@@ -1,6 +1,6 @@
 {
   "version": "v1",
-  "generated_at": "2026-11-30T05:36:15+08:00",
+  "generated_at": "2026-12-01T05:46:11+08:00",
   "items": [
     {
       "id": "N1",
@@ -3118,6 +3118,133 @@
       },
       "url": "https://github.com/vllm-project/vllm-ascend/pull/23772",
       "status": "已验证",
+      "flag": "新增"
+    },
+    {
+      "id": "N70",
+      "line": "nvidia",
+      "name": "vLLM KV Offload 限制已提交未完成的 CPU→GPU 加载拷贝数（MAX_LOAD_INFLIGHT_DESCRIPTORS）",
+      "scenario": [
+        "S1",
+        "S3"
+      ],
+      "layers": [
+        "L2",
+        "L1"
+      ],
+      "engine": "vLLM KV Offload(SimpleCPUOffloadConnector) + #65519 batch memcpy + #69923：每步把「已提交未完成」的 CPU→GPU 拷贝数补回 VLLM_KV_OFFLOAD_MAX_LOAD_INFLIGHT_DESCRIPTORS(默认16384)，单次调用仍≤8192，每个调用一个 event 跟踪完成；先清 GPU prefix cache 让前缀从 CPU tier 恢复",
+      "gain": "1×A100-SXM4-40GB/PCIe Gen4 x16/driver580.105.08/vllm0.34.0+torch2.14.0+cu130，Qwen2.5-7B-Instruct 16 路 decode、一次 120K-token 恢复、3 次中位：每流丢失 decode 时间 130→39ms，>5ms 的 compute gap 68ms→none，最长 cuMemcpyBatchAsync 调用 42→6.0ms，恢复请求 TTFT 537→539ms(不变)；12K 恢复 4→5ms(几乎无收益)；恢复请求 32 greedy token 各配置与 GPU-hit 逐字节一致；test_gpu_worker.py 53 passed/5 skipped(3 个新测试无此改动会失败)。剩余 39ms 是 worker 提交 52K 拷贝的 CPU 时间(38ms/7 calls)，copy engine 全程忙 276ms。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中前提是前缀确在 CPU tier（需先 reset GPU prefix cache）；短前缀(12K)几乎无收益，只解决长恢复(120K)的队头堆积",
+        "consist": "恢复请求 greedy 输出(32 token)各配置均与 GPU-hit 一致；16384 须低于单流队列容量(A100/H100 driver580 为 28992)、高于一步链路排空量(128KiB 拷贝 A100 约2.6K/13ms、H100 5.5K)，B200 报告 16K–23K 需调低",
+        "block": "直接减少 decode 步被 cuMemcpyBatchAsync 阻塞：每流丢失 130→39ms、>5ms compute gap 68ms→none、最长调用 42→6.0ms；但 copy engine 全程仍忙，不消灭总搬运时间",
+        "engine_change": "stacked on #65519 + #69923（须一起打），新增一个 env 默认 16384；基于 v0.34.0 backport；非 draft、未合入",
+        "active": "created 2026-11-30T06:24:15Z，非 draft，A100 完整复现命令+3 次中位+53 passed/5 skipped"
+      },
+      "url": "https://github.com/vllm-project/vllm/pull/70741",
+      "status": "已验证",
+      "flag": "新增"
+    },
+    {
+      "id": "N71",
+      "line": "nvidia",
+      "name": "SGLang HiCache 并发共享同一冷前缀的 L3 存储读",
+      "scenario": [
+        "S3"
+      ],
+      "layers": [
+        "L3",
+        "L2",
+        "L1"
+      ],
+      "engine": "SGLang hicache：同前缀并发读合并为一次 L3 读（wait_complete/timeout 两种模式，按 adapter/salt 命名空间隔离），配套生命周期测试覆盖独立 waiter 超时、owner 取消与晋升、不完整读、hybrid pool",
+      "gain": "H20，Qwen3-0.6B+FA3、16-token KV page、file L3 backend、1024-token 公共 prompt；每配置跑4次取后3次中位。TP1/wait_complete/单命名空间：4 客户端 L3 每 rank 读 4096→1024 tok、batch 延迟 290.1→103.7ms；8 客户端 8192→1024 tok、573.3→114.4ms。TP2/timeout/双命名空间：4 客户端 4096→2048、169.5→106.0ms；8 客户端 8192→2048、316.0→113.9ms。负对照(8 个独立前缀)：并发1/4/8 延迟 before/after 90.7/92.9、283.4/296.9、552.6/546.4ms 基本不变，证明缩减仅来自重叠读；104 对 greedy 输出 ID 前后全一致；343 tests+62 subtests passed(82 skip)。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "仅并发请求命中同一冷前缀且同 namespace+salt 时有收益；独立前缀负对照延迟不变，作者已如实标注不硬凑",
+        "consist": "等 hash 但不同 adapter/salt 命名空间不合并（6 个新生命周期测试覆盖）；取消一个 waiter 不取消其他仍在等的读；存储元数据与 hybrid pool 均纳入测试",
+        "block": "合并 L3 读直接降首个 token 的 batch 延迟（TP1 8 客户端 573.3→114.4ms），不占 decode 步关键路径",
+        "engine_change": "无新配置（wait_complete/timeout 为既有策略），改 hicache 存储读路径；非 draft、未合入",
+        "active": "created 2026-11-30T11:09:21Z，非 draft，1×H20 与 2×H20 实测表+343 tests passed"
+      },
+      "url": "https://github.com/sgl-project/sglang/pull/54094",
+      "status": "已验证",
+      "flag": "新增"
+    },
+    {
+      "id": "N72",
+      "line": "nvidia",
+      "name": "SGLang 多模态 embedding cache 增 host-RAM 层并上报放置（S5）",
+      "scenario": [
+        "S5"
+      ],
+      "layers": [
+        "L1",
+        "L2"
+      ],
+      "engine": "SGLang MultiModalStaticCache：新增 SGLANG_VLM_CACHE_HOST_MB host-RAM spill tier（默认关闭）+ SGLANG_VLM_CACHE_POLICY=elastic；设备预算拒绝的 embedding 存 host RAM、每次用 PCIe 拷回而不重编码；从 tensor 的 shape[-1]*element_size() 观测 bytes_per_token，免逐架构表",
+      "gain": "RTX 5060 8GB(SM120) + Qwen3-VL-2B bf16 + radix prefix reuse 默认开：4K 图 8160 visual token×16384B=127.5MiB 超默认 100MiB(6400 token)预算被拒。同一 4K 图隔两张新图后再发：默认 static 100MiB 为 4 次 ViT pass/94.8s(从不缓存)，加 host 512MiB 后 0 pass/3.25s(从 host RAM 读回)；单请求内重编码 70.0s→11.7s(1 pass)。host tier 512MiB 存 3 个 embedding(382.5MiB)跨请求可复用，KV pool 维持 11168 token 不变(static 256MiB 方案会降到 9742)。5 种配置各一次会话实测表，CPU tests 覆盖拒绝/接纳/elastic 上下限/spill/host 自身 LRU/语义不变。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "仅 embedding 超设备预算被拒时才走 host tier；turn2/3 由 radix prefix 命中(均<2.3s)此 cache 无贡献；host 每次用付一次 PCIe 拷贝(2048 token≈32MiB/slice)，仍低于设备命中",
+        "consist": "clone-on-admit；combined-hash 查找、LRU 淘汰、free/clear 记账语义不变；host tier 独立 LRU；被拒条目仍记录宽度",
+        "block": "host embedding 每次使用走 PCIe 拷贝，远快于重编码但不进 decode 关键路径；elastic 上限下每新图仍淘汰旧图",
+        "engine_change": "新增 SGLANG_VLM_CACHE_HOST_MB / _POLICY=elastic / _ELASTIC_MAX_MB(默认2048) / _FREE_RESERVE_MB(默认512) 四个环境变量；非 draft、未合入",
+        "active": "created 2026-11-30T18:27:09Z，非 draft，RTX 5060 完整复现脚本+5 配置实测表+CPU tests；消费级卡非数据中心卡"
+      },
+      "url": "https://github.com/sgl-project/sglang/pull/54205",
+      "status": "在读",
+      "flag": "新增"
+    },
+    {
+      "id": "A57",
+      "line": "ascend",
+      "name": "vLLM-Ascend AscendStore KV Pool 可选 INT8 量化 KV 存储（PoolQuant）",
+      "scenario": [
+        "S1",
+        "S3"
+      ],
+      "layers": [
+        "L2"
+      ],
+      "engine": "vLLM-Ascend AscendStore KV Pool：VLLM_ASCEND_KV_POOL_QUANT=1(默认0)开启 INT8 量化池存储(int8 payload + per-row f32 scale，dkv-split MLA latent 路径)；q8: 前缀 key 与 bf16 命名空间隔离；引擎 KV cache 与 P→D 传输仍 bf16，仅对象进出 DRAM 池时量化；VLLM_ASCEND_KV_POOL_QUANT_STREAM_SYNC=1 把 bridge 同步限定当前 NPU stream",
+      "gain": "Ascend 910C x16(4P4D) 500 请求全量 replay vs bf16 原生池(同机冷池、相同请求)：池占用 318GB→197GB(x1.97 有效容量)、get() key path(fetch+dequant) 4.38s→1.37s(3.2x)、TTFT 28.76→26.69s(-7.2%)、OTPS 131.6→135.3(+2.8%)；事实核对逐题通过、per-key error 与 FALLBACK 计数两轮均 0；env-toggle 构建双跑(fresh 1988.99s/TTFT31.07s/hit82.0%/500-500；reload 1888.59s/TTFT27.34s/hit81.9%/500-500)；23-task eval(winogrande logprob 47765 pool hits)=76.7 vs bf16 76.6/76.9，全部 23 任务落在基线带内(max|delta| 1.5 gen/0.63 logprob)，KV-pool 量化精度中性。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "长上下文池饱和(bf16 约 318GB)后容量翻倍减少早驱逐与 reload churn；q8:/bf16 命名空间隔离，单边开启或不清池会良性 miss+重算，不会 int8 当 bf16 读错",
+        "consist": "每 staging-reuse 边界加完成 barrier、pool re-init 后 generation counter 失效 bridge、进程级单例 bridge 预分配 staging(256MB/进程替代逐线程)、零尺寸段原生透传保持每 key 状态码对齐；load_async/layerwise/tp_mismatch 等 raw-key native 路径下 init-time gate 拒绝开启",
+        "block": "量化只发生在对象进出 DRAM 池，设备热路径与 FA 契约不变；stream sync 开关把 bridge 同步限定当前 NPU stream 而非 device-wide；非 draft、未合入",
+        "engine_change": "新增两个 env 与 int8 payload+per-row f32 scale wire format；新增 tests/ut/kv_transfer/test_pool_quant.py；移除休眠的 mooncake layerwise bridge 路径(另行落地)",
+        "active": "created 2026-11-30T03:28:23Z，非 draft，910C 上 500 请求双跑+生产构建复跑+23 task eval+CPU UT"
+      },
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/23801",
+      "status": "已验证",
+      "flag": "新增"
+    },
+    {
+      "id": "A58",
+      "line": "ascend",
+      "name": "vLLM-Ascend AscendStore MemCacheBackend SSD rewarm 批处理 + 多副本 batch_is_readable 修复",
+      "scenario": [
+        "S3"
+      ],
+      "layers": [
+        "L3",
+        "L2"
+      ],
+      "engine": "vLLM-Ascend distributed/kv_transfer/kv_pool/ascend_store/backend/memcache_backend.py：MEDIA_SSD=2 的 L2 SSD KV Pool；把 O(N) 逐 key 的 torch.empty+register_buffer+batch_get_into([key])+unregister 改为单次≤64MiB/512key 的 NPU scratch + 批量 batch_get_into(chunk_keys,chunk_addrs,chunk_sizes,COPY_G2L)；batch_is_readable 由 int(gvas[0])>0 改为 any(gva>0 for gva in gvas)",
+      "gain": "Ascend 950DT_9582 8-rank UBSIO(/dev/loop0)/CANN9.3.0/Driver25.6.rc3.1/memcache_hybrid1.3.0/memfabric_hybrid1.3.0：128×160KiB(20MiB) 89.79ms(222.8MiB/s)→16.58ms(1206.5MiB/s)=5.42x；512×160KiB(80MiB) 296.07ms(270.2MiB/s)→35.11ms(2278.5MiB/s)=8.43x；64×1MiB 72.64ms(881.1MiB/s)→27.26ms(2347.8MiB/s)=2.66x；reg/unreg/get 调用 128→1/128→1/128→1。8 rank 并发 4096 key/640MiB 聚合 5668.7MiB/s、每 rank 85.98–112.90ms；真实 [2,1]/[0,0x...] 元数据 batch_is_readable 4096/4096(100% True) vs baseline 0/4096；bit-exact 128/128；296 passed；纯 Python 路径 A2/A3/A5 通用但仅 950DT 上直接实测。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "仅 L2 SSD(MEDIA_SSD=2/UBSIO)路径生效；纯 DRAM 部署(storage.enabled=false)不进 _rewarm_ssd_entries()；单 key rewarm 分配大小与 SDK 调用参数 100% 不变",
+        "consist": "batch_is_readable 修复前多副本 [0,gva] 元数据 100% 假 MISS；register/unregister 在 finally 中保证清理；临时 NPU scratch 峰值 64MiB/NPU(<0.7% free headroom @gpu_memory_utilization=0.90)，单 entry>64MiB 时按 max_entry_bytes",
+        "block": "SSD→DRAM rewarm 属后台加载，不在 decode 关键路径；512 key 上限贴 HCOM 512 SQ 深度",
+        "engine_change": "无 API/CLI/配置变更，纯 Python MemcacheBackend；非 draft、未合入；A2/A3 未直接在本 PR 硬件实测",
+        "active": "created 2026-11-30T08:15:03Z，非 draft，950DT 8-rank UBSIO 实测+296 passed+3 个无此改动会失败的回归测试"
+      },
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/23875",
+      "status": "在读",
       "flag": "新增"
     }
   ]
