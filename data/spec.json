@@ -1,5 +1,5 @@
 {
-  "date": "2026-11-30",
+  "date": "2026-12-01",
   "items": [
     {
       "line": "nvidia",
@@ -776,6 +776,42 @@
       "status": "实验性"
     },
     {
+      "line": "nvidia",
+      "family": "other",
+      "name": "vLLM · QSA 草稿侧 cache 的 draft metadata 增量更新",
+      "mechanism": "Qwen3.8 的 QSA(QSA side cache)投机解码在每步 draft decode 后要重建 metadata；本 PR 改成对 plain/compressed/visible_blocks 三种 layout 做增量 fused 更新，只刷新受影响的 visible_blocks 等字段而不整体重建，降低每步 host/kernel 开销。不改草稿来源与接受判据。",
+      "engine": "vLLM",
+      "versions": "vLLM 0.30.0 image（NVIDIA GB10 / SM121，CUDA + Triton）；对照为同一 image 内运行时开关 fused 路径；commit 区间含 2026-11-30T05:46:46Z 合入。",
+      "config": "同一 image 内切换 fused 路径（stock vs this PR）；Qwen3.8 + QSA side cache，三 layout plain/compressed/visible_blocks；无新增用户开关。",
+      "gain": "GB10、decode steps/s(stock→PR)：c1 21.93→22.20(+1.2%)、c2 17.7→18.2(+2.8%)、c4 13.4→13.7(+2.2%)、c8 9.73→9.93(+2.1%)、c12 7.75→7.93(+2.3%)；output tok/s：c1 90.0→92.8、c2 147.8→152.3、c4 223.8→226.8、c8 324.8→330.5、c12 388.3→396.3。c2–c12 两臂 step-rate 区间不重叠；mean accept len 各并发不变（4.13–4.26）。",
+      "cost": "增益仅 1–3%，只省 metadata 开销；高并发 c32/c64 output 反降 546→539(−1.3%)、701→693(−1.1%)；依赖 layout 特定更新逻辑，mutation 测试证明漏刷 visible_blocks 或 no-op 更新都会被新测试抓出。",
+      "pitfalls": {
+        "hit": "把低并发 1–3% 的增益外推到高并发；c32/c64 实际是负收益。",
+        "fix": "只按 c1–c12 的 step-rate 报增益并注明两臂区间不重叠；高并发须单独测，接受率要锁住（mean accept len 两臂一致）否则增益不可归因。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/vllm-project/vllm/pull/58449",
+      "status": "实验性"
+    },
+    {
+      "line": "nvidia",
+      "family": "other",
+      "name": "SGLang · GDN 线性链投机验证用 (u,k,g) tuple 无损重放替快照",
+      "mechanism": "GDN(linear-chain)投机验证原要为每个 draft token 保存完整 recurrent state 快照 h_t，Qwen3.6-35B-A3B 一份 60MiB(30层×32头×128×128 fp32)，每请求 60MiB×D 且从 KV 容量里扣。本 PR 改为只存 verify 已算出的 (u_t,k_t,g_t) 三元组，commit 时从 h_0 重建被接受的 h_t，每步从 HV*V*K 降到 HV*(V+K+1) float，K=V=128 时省 63.8×；tuple 环与 dense verify 用同一 launch config，输出 bit-exact。",
+      "engine": "SGLang",
+      "versions": "SGLang main 72f72cc → 本 PR；Qwen3.6-35B-A3B-FP8 / Qwen3.8-27B-FP8；H100/H200/MI350X（MI350X 属 AMD，主测 H200/H100 归 NVIDIA 线）；registered test test_gdn_lossless_verify.py。",
+      "config": "--mamba-radix-cache-strategy extra_buffer --mem-fraction-static 0.8；覆盖 MTP 3/1/4、DFlash block16、DFlash2 D8、DSpark D8；无新增用户开关；KDA/tree verify/ReplaySSM/FlashInfer verify 仍走快照。",
+      "gain": "H200 scratch：DFlash 8.44→0.13GB、KV 容量 390208→591040(+51%)；DFlash2 10.12→0.16GB(+71%)、DSpark 10.12→0.16GB(+70%)、MTP 2.11→0.03GB(+10%)。输出 tok/s（main→PR）：ShareGPT c8 H200 FP8 +7.2%、c32 +6.9%、c64 +7.4%，H200 BF16 c64 +20.1%、random 1k/1k c64 BF16 +20.7%；长上下文(H100,26k/2k,c25) 1513.7 tok/s(+11%)、max_total_num_tokens +58%。输出 id 与 accept len 与 main 逐位一致；H200 439 passed / MI350X 55 passed / 144 项 exact check 全过。",
+      "cost": "H200 BF16 c64 的 +20.1% 主要来自 running requests 36→48，非纯 kernel 增益；默认 aiter backend 下 stock 自身运行间不可复现、无法对比；只在 CUDA/ROCm 生效，KDA/tree/ReplaySSM/FlashInfer verify 与非 CUDA/ROCm 平台仍用快照。",
+      "pitfalls": {
+        "hit": "把 KV +51%/吞吐 +20% 全归给 tuple 重放，或拿默认 aiter backend 的不可复现结果做对照。",
+        "fix": "吞吐以 ShareGPT/random 各并发两臂对齐的 tok/s 为准并注明 accept len 两臂相同；显存增益看 scratch GB 与 KV 容量两列；对比需在确定性 backend 下做，避开 stock 自身不可复现的配置。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/sgl-project/sglang/pull/42388",
+      "status": "可上生产"
+    },
+    {
       "line": "ascend",
       "family": "other",
       "name": "vllm-ascend · 通用配置与 16 token 硬上限",
@@ -1296,8 +1332,62 @@
       "evidence": "B",
       "url": "https://github.com/sgl-project/sglang/pull/53222",
       "status": "实验性"
+    },
+    {
+      "line": "ascend",
+      "family": "draft",
+      "name": "vLLM-Ascend · DeepSeek-V4.1 DSpark 在超连接展开前先切分 embedding",
+      "mechanism": "DSpark + sequence parallelism 下，旧实现先把完整 embedding 展开成 hyper-connection(HC) 流再按 SP 切分，每个 TP rank 物化随即丢弃的 token 行。本 PR 把顺序改为先按 SP 切成 2-D 局部 embedding 再展开 HC，省掉冗余 HC 展开与临时分配；非 SP 路径不变，无新配置/通信/kernel。",
+      "engine": "vLLM-Ascend",
+      "versions": "Ascend 910B3（A2/A3），DeepSeek-V4.1 DSpark + sequence parallelism；BF16/FP32、HC=1/4；NPU 侧 2304 项 bitwise/layout 校验通过。",
+      "config": "需 DSpark + sequence parallelism 开启；synthetic rejection sampling（synthetic_acceptance_length=4，accept rate 60%、accept len 4.00）做固定接受率 E2E；vllm bench serve、prefix_repetition、并发 12、200 请求、输出长 550、seed 10182；无新增用户开关。",
+      "gain": "910B3 单卡 micro（T=10/20/30/40/60/80）：延迟 18.154→17.354(−4.4%)、22.778→18.254(−19.9%)、21.797→16.874(−22.6%)、5.298→4.552(−14.1%)、24.018→18.249(−24.0%)、8.338→4.455(−46.6%) µs；临时分配峰值降 76.9–86.1%。固定接受率 E2E decode-dominant：TPOT 14.985→14.595ms(−2.60%)、吞吐 614.22→633.51 tok/s(+3.14%)、ITL −2.42%；mixed：TPOT −1.13%、吞吐 +0.05%。正常采样 acceptance 39.17%→43.21%、accept len 2.9586→3.1606。",
+      "cost": "E2E 用 synthetic 固定接受率，不能把吞吐增益归因到接受率变化；非 SP 路径不变，无 SP 就无收益；mixed 工作负载吞吐几乎不变(+0.05%)；作者自述运行次数有限，报的是 observed serving performance 而非隔离 speedup。",
+      "pitfalls": {
+        "hit": "把 micro 的 46.6% 延迟降幅当端到端加速，或忽略 E2E 用固定接受率这一前提。",
+        "fix": "端到端以 decode-dominant +3.14% 吞吐/−2.60% TPOT 为准并注明 synthetic accept len=4；确认 DSpark+SP 开启；正常采样 acceptance 另列，不与固定接受率的 E2E 混为一谈。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/23389",
+      "status": "可上生产"
+    },
+    {
+      "line": "ascend",
+      "family": "other",
+      "name": "vLLM-Ascend · A5 KDA state commit 复用 BF16 verify 记录",
+      "mechanism": "Kimi/GLM5Next 在 A5 上把 KDA verify 算出的 gate decay 与归一化 key 存成两条 BF16 记录（原为 FP32），commit 时载入并升到 FP32 更新循环状态；所有层都有 decay 记录时 verify 跳过 raw gate store，保留上游 key/gate 布局；A3 仍用 raw 记录与既有 per-tile commit 路径。",
+      "engine": "vLLM-Ascend",
+      "versions": "Ascend 950DT（A5），Kimi K3.1 W4A8，vLLM 基于 c410543d，#22346 基线 9bc8cbdd / 本 PR d0b32c58；两条 BF16 记录每层 4*capacity*H*Q*K 字节，capacity64/H12/Q4/K128 共 23 层 34.5MiB（原 FP32 版 69MiB）。",
+      "config": "A5 且 KDA + RecoverSSM 路径自动启用；BF16 checkpoint；无需新增 CLI 开关；NPU 侧顺序平衡配对（每例 24 次、12 组）做 kernel 计时。",
+      "gain": "A5 serving（3933.17→3964.33 tok/s 稳态 +0.79%，全程 +0.51%），稳态 mean/P99 TPOT 29.6/30.4→29.5/30.3ms、ITL −0.3ms；device kernel 12 例 overall −0.98%~−7.75%（commit −10.41%~−28.28%、verify +1.06%~+1.52%）；BF16 build GPQA Diamond 186/198；A5 KDA nightly 91 passed。",
+      "cost": "稳态 TTFT 变差 +43.1ms(+1.61%)；端到端只 +0.79%；一组用旧 reference/tolerance 的 NPU 回归 110 选中仅 30 passed / 80 failed（新 reference 下 nightly 91 passed，需核对失败是旧精度基线不匹配）；A3 全量跑 pending（设备占用），A3 本 PR 未验证。",
+      "pitfalls": {
+        "hit": "拿 80/110 failed 的旧 reference 回归直接判 PR 坏，或反过来只看 +0.79% 忽略 TTFT 变差与 A3 未验证。",
+        "fix": "以新 reference 的 A5 nightly 91 passed + paired serving +0.79% 为准，旧 tolerance 回归的 80 failed 单列待查；A3 上生产前必须补跑；TTFT +1.61% 与吞吐 +0.79% 同时披露，别只报好的一面。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/22516",
+      "status": "实验性"
+    },
+    {
+      "line": "ascend",
+      "family": "draft",
+      "name": "vLLM-Ascend · 950DT 上 GLM DFlash2 ACL 图启用 FlashAttn",
+      "mechanism": "让支持的 GLM(glm_moe_dsa) target + DFlash2DraftModel 在 950DT 上用 device-length FlashAttn 跑全图 draft，不必把 draft 的 enforce_eager 设为 true，减少重复捕获的 metadata 工作；既有 hardware/dtype/head-size/attention-feature fallback guard 保留。",
+      "engine": "vLLM-Ascend",
+      "versions": "Ascend 950DT，vLLM 0.33.0(4ba787e)，Ascend base ebcc40e1e6164a6ae0a4c9ea489325fb75027d8c；PR tree 3a5e7cc31fdcb3299d0a324eebb450abd9f0606e；262 unit passed + 64 NPU precision cases passed。",
+      "config": "GLM glm_moe_dsa + DFlash2DraftModel + ACL full graph；无需设 draft enforce_eager；hardware/dtype/head-size/attention-feature guard 不满足时自动回退。",
+      "gain": "2026-11-13 同 revision 真实 GSM8K 对照：并发 1 下 FlashAttn graphs 比 FIA graphs mean TPOT 低 13.06%，30 题输出完全一致；950DT 上 262 相关 unit passed、64 NPU 精度 case passed。",
+      "cost": "−13.06% 是 2026-11-13 历史 same-revision 对照（作者明示属 earlier plan-sharing experiment，非本 PR 新的 FIA-vs-FlashAttn 干净对照）；full-model 验证未完成；refactor 时本机无 vLLM/PyTorch，部分 pytest 在 conftest 处中断；范围仅限 950DT + 特定 GLM/DFlash2 目标。",
+      "pitfalls": {
+        "hit": "把历史 11-13 的 −13.06% TPOT 当成当前 PR 的干净对照数字。",
+        "fix": "注明该数字来自 11-13 same-revision 历史对照、非本 PR 新测；本 PR 当前证据是 262 unit + 64 NPU precision passed；上生产前按当前 revision 重跑 FIA-vs-FlashAttn 对照。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/21281",
+      "status": "实验性"
     }
   ],
   "version": "v1",
-  "generated_at": "2026-11-30T05:36:37+08:00"
+  "generated_at": "2026-12-01T05:46:19+08:00"
 }
