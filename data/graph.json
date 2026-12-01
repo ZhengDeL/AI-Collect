@@ -1,9 +1,9 @@
 {
  "schema_version": "1.0",
- "generated_at": "2026-11-30T09:30:15+08:00",
+ "generated_at": "2026-12-01T09:30:14+08:00",
  "counts": {
-  "nodes": 263,
-  "edges": 284
+  "nodes": 268,
+  "edges": 289
  },
  "views": [
   {
@@ -13448,6 +13448,330 @@
    "updated_by": "案例"
   },
   {
+   "id": "case/20261201-01",
+   "type": "case",
+   "name": "DeepSeek-V4.1-Flash W8A8 P…",
+   "one_line": "版本性能回归：0.32.0rc1 纯 prefill 输入吞吐 146804→112079 tps（−20%），六种并行拓扑全比 0.30.0 低",
+   "why": "DeepSeek-V4.1-Flash W8A8 PD 分离：0.32.0rc1 纯 prefill 输入吞吐 146804→112079 tps（−20%），六种并行拓扑全比 0.30.0 低",
+   "principle": "未查到",
+   "stack": [
+    "ascend"
+   ],
+   "domains": [
+    "parallel"
+   ],
+   "engines": [
+    "vllm-ascend"
+   ],
+   "hardware_scope": [
+    "代际未标注（原文只说 PD 分离部署，未给芯片型号）"
+   ],
+   "gain": [
+    {
+     "metric": "吞吐",
+     "value": "自测入口 Input Token Throughput：0.30.0 = 146,804.3 tps；0.32.0rc1 = 112,079.2 tps，降 20%",
+     "source": "https://github.com/vllm-project/vllm-ascend/issues/23779",
+     "evidence": "B"
+    }
+   ],
+   "pitfalls": [
+    {
+     "hit": "升级到 0.32.0rc1 后纯 prefill 输入吞吐比 0.30.0 低约 20%",
+     "fix": "根因：原文未定位；作者已排除单一拓扑因素——dp2/pcp4/tp2、dp2/pcp8/tp1、dp2/tp8、dp4/tp4、dp4/pcp4/tp1 均低于 0.30.0　修法：未给；短期只能回退 0.30.0 或换拓扑试（原文六种都试过，均不达标）"
+    }
+   ],
+   "maturity": "experimental",
+   "urls": [
+    "https://github.com/vllm-project/vllm-ascend/issues/23779"
+   ],
+   "evidence": "B",
+   "status": "candidate",
+   "tags": [
+    "实战案例",
+    "昇腾"
+   ],
+   "changelog": [
+    {
+     "date": "",
+     "change": "收录自案例库"
+    }
+   ],
+   "updated_at": "2026-11-22",
+   "updated_by": "案例"
+  },
+  {
+   "id": "case/20261201-02",
+   "type": "case",
+   "name": "MemcacheBackend 逐 key 串行回温…",
+   "one_line": "KV 池（SSD 分层回温）：512×160 KiB 要 296 ms，批量后 35 ms（8.43×）；同时 batch_is_readable 对多副本恒返回 false，缓存 100% 假 MISS",
+   "why": "MemcacheBackend 逐 key 串行回温 SSD：512×160 KiB 要 296 ms，批量后 35 ms（8.43×）；同时 batch_is_readable 对多副本恒返回 false，缓存 100% 假 MISS",
+   "principle": "未查到",
+   "stack": [
+    "ascend"
+   ],
+   "domains": [
+    "parallel"
+   ],
+   "engines": [
+    "vllm-ascend"
+   ],
+   "hardware_scope": [
+    "A5 / 950DT / ascend950dt_9582（Atlas 850E）"
+   ],
+   "gain": [
+    {
+     "metric": "精度",
+     "value": "批量回温后 128/128 key（16/16 per rank）位精确校验通过",
+     "source": "https://github.com/vllm-project/vllm-ascend/issues/23869",
+     "evidence": "B"
+    },
+    {
+     "metric": "吞吐",
+     "value": "128×160 KiB（20 MiB）222.8→1,206.5 MiB/s；512×160 KiB（80 MiB）270.2→2,278.5 MiB/s；64×1 MiB 881.1→2,347.8 MiB/s；8 rank 同时回温聚合 5,668.7 MiB/s",
+     "source": "https://github.com/vllm-project/vllm-ascend/issues/23869",
+     "evidence": "B"
+    },
+    {
+     "metric": "延迟",
+     "value": "89.79→16.58 ms（5.42×）；296.07→35.11 ms（8.43×）；72.64→27.26 ms（2.66×）；8×512×160 KiB 每 rank 85.98–112.90 ms",
+     "source": "https://github.com/vllm-project/vllm-ascend/issues/23869",
+     "evidence": "B"
+    },
+    {
+     "metric": "显存/内存",
+     "value": "临时 NPU scratch 从单 key（0.16–7 MiB）升到 min(总量, max(单 entry, 64 MiB))，占 64–96 GB 卡的 <0.7% 余量，finally 立即释放",
+     "source": "https://github.com/vllm-project/vllm-ascend/issues/23869",
+     "evidence": "B"
+    },
+    {
+     "metric": "utilization",
+     "value": "register/unregister 512→1 次，batch_get_into 512→2 次",
+     "source": "https://github.com/vllm-project/vllm-ascend/issues/23869",
+     "evidence": "B"
+    }
+   ],
+   "pitfalls": [
+    {
+     "hit": "SSD-only key 回温时 512 次 NPU 分配 + 512 次 register_buffer + 512 次队列深度 1 的 batch_get_into + 512 次 unregister，串行跑",
+     "fix": "根因：batch_get_key_info(for_load=True) 是 O(N) 逐 key 循环，8 设备并发 I/O 完全用不上　修法：改成单块 ≤64 MiB 的临时 scratch（最多 512 key）、每次调用只做一次 register/unregister，key 连续打包后批量 batch_get_into(COPY_G2L)"
+    },
+    {
+     "hit": "多副本条目（SSD 在 index 0、DRAM 在 index 1）被 batch_is_readable() 判为不可读，4096 条全 false",
+     "fix": "根因：第 533–534 行只检查 int(gvas[0]) > 0，而 SSD 副本 gva=0；同文件第 451 行与 lw_gva.py:430/476 用的都是 any(gva > 0)　修法：改成 any(gva > 0 for gva in gvas)；原文给 6 行最小复现"
+    }
+   ],
+   "maturity": "experimental",
+   "urls": [
+    "https://github.com/vllm-project/vllm-ascend/issues/23869"
+   ],
+   "evidence": "B",
+   "status": "candidate",
+   "tags": [
+    "实战案例",
+    "昇腾"
+   ],
+   "changelog": [
+    {
+     "date": "",
+     "change": "收录自案例库"
+    }
+   ],
+   "updated_at": "2026-11-22",
+   "updated_by": "案例"
+  },
+  {
+   "id": "case/20261201-03",
+   "type": "case",
+   "name": "GLM-5.3-Flash 在 950DT 开 BT…",
+   "one_line": "通信与显存（KPool allgather）",
+   "why": "GLM-5.3-Flash 在 950DT 开 BT=8192 后 KPool 行分片从 576.8 MiB/NPU 变成 512 MiB 单体 allgather，越过 HCCL 260.70 MiB 悬崖挂 120 s 后 EI0006 全崩",
+   "principle": "未查到",
+   "stack": [
+    "ascend"
+   ],
+   "domains": [
+    "serving"
+   ],
+   "engines": [
+    "vllm-ascend"
+   ],
+   "hardware_scope": [
+    "A5 / 950DT / ascend950dt_9582（Atlas 850E）"
+   ],
+   "gain": [
+    {
+     "metric": "吞吐",
+     "value": "未给（崩溃场景）",
+     "source": "https://github.com/vllm-project/vllm-ascend/issues/23862",
+     "evidence": "B"
+    },
+    {
+     "metric": "延迟",
+     "value": "正常路径 allgather 约 12.6 ms；越限后挂起 120 s 再报 EI0006",
+     "source": "https://github.com/vllm-project/vllm-ascend/issues/23862",
+     "evidence": "B"
+    },
+    {
+     "metric": "显存/内存",
+     "value": "workspace 永久占用：BT=8192 576.8 MiB/NPU（4.51 GiB/节点）、BT=9216 648.9 MiB/NPU（5.07 GiB）、BT=16384 1153.7 MiB/NPU（9.01 GiB）、TP16 时 2.13 GiB/NPU；单体 allgather 最大 512.3 MiB（BT=8192）/576.8 MiB（BT=9216）",
+     "source": "https://github.com/vllm-project/vllm-ascend/issues/23862",
+     "evidence": "B"
+    }
+   ],
+   "pitfalls": [
+    {
+     "hit": "HcclAllGather Communication_Error_Get_Socket(EI0006)，8 个 TP worker 全崩，前面先挂 120 s",
+     "fix": "根因：balanced_indexer_row_shard 在 num_rows ≥ 1024×tp_size=8192 时触发；混合深度批（C=8，浅 prefill 混 100K 历史）把 6000–8185 行压到一个 rank；随后单次 all_gather_into_tensor 达 512.3 MiB，既超 vllm-ascend 默认 HCCL buffer（200 MiB），又越过 CANN 950DT 的 260.70 MiB（34,171,200 B/rank）代价模型分界，SelectorEngine 从 AicpuAllGatherSoleMesh（7 通道、12.6 ms）切到 Concur（14 个 UB_CTP 通道跨两 net_layer）后挂死　修法：未修复；独立 25 行 PyTorch 复现：260 MiB 12.6 ms 通过、≥262 MiB 挂 120 s；强制 HCCL_ALGO=\"allgather:mesh\" 可让 272 MiB 13.5 ms 通过"
+    }
+   ],
+   "maturity": "experimental",
+   "urls": [
+    "https://github.com/vllm-project/vllm-ascend/issues/23862"
+   ],
+   "evidence": "B",
+   "status": "candidate",
+   "tags": [
+    "实战案例",
+    "昇腾"
+   ],
+   "changelog": [
+    {
+     "date": "",
+     "change": "收录自案例库"
+    }
+   ],
+   "updated_at": "2026-11-22",
+   "updated_by": "案例"
+  },
+  {
+   "id": "case/20261201-04",
+   "type": "case",
+   "name": "DeepSeek-V4-Flash 在 A3 上 b…",
+   "one_line": "KV cache 布局与准入",
+   "why": "DeepSeek-V4-Flash 在 A3 上 block_size=32 时 C4 压缩器状态页白占 50%（16384/32768 B），256K 请求被静默卡在 waiting、KV 占用显示 0%",
+   "principle": "未查到",
+   "stack": [
+    "ascend"
+   ],
+   "domains": [
+    "parallel"
+   ],
+   "engines": [
+    "vllm-ascend"
+   ],
+   "hardware_scope": [
+    "A3 / 910C / 910_93（Atlas 800 A3）"
+   ],
+   "gain": [
+    {
+     "metric": "显存/内存",
+     "value": "池 24,031 blocks；满长请求需预留 22,560 块，其中 16,389 块（73%）来自 C4 单一组；该组每页 16,384 B 被 pad 到 32,768 B，白占 50%",
+     "source": "https://github.com/vllm-project/vllm-ascend/issues/23818",
+     "evidence": "B"
+    }
+   ],
+   "pitfalls": [
+    {
+     "hit": "256K token 请求（远低于 max-model-len 400000）不报错、不出队，一直 waiting，KV cache usage 0%",
+     "fix": "根因：C4 compressor state cache 组把 slot 数写进 block_size（block_size=2 语义），该组块跨度只有 2 token，导致准入预留按块数爆炸；同时每页 16 KiB 被 pad 到 32 KiB，白占一半　修法：未给；相关 #16270（同根因、prefix 命中症状）、#18959（改 token 计量但明确不改内存占用）、#11346（可配 block size）"
+    }
+   ],
+   "maturity": "experimental",
+   "urls": [
+    "https://github.com/vllm-project/vllm-ascend/issues/23818"
+   ],
+   "evidence": "B",
+   "status": "candidate",
+   "tags": [
+    "实战案例",
+    "昇腾"
+   ],
+   "changelog": [
+    {
+     "date": "",
+     "change": "收录自案例库"
+    }
+   ],
+   "updated_at": "2026-11-22",
+   "updated_by": "案例"
+  },
+  {
+   "id": "case/20261201-05",
+   "type": "case",
+   "name": "Qwen3.8-Flash-Next W4A8_MX…",
+   "one_line": "算子融合（SGLang NPU）：QSA/PLE/hc_combine 三处融合后 c=16 吞吐 105.24→473.97 tok/s（4.50×），c=1 也 1.81×",
+   "why": "Qwen3.8-Flash-Next W4A8_MXFP 在 950PR 单卡：QSA/PLE/hc_combine 三处融合后 c=16 吞吐 105.24→473.97 tok/s（4.50×），c=1 也 1.81×",
+   "principle": "未查到",
+   "stack": [
+    "ascend"
+   ],
+   "domains": [
+    "parallel"
+   ],
+   "engines": [
+    "sglang"
+   ],
+   "hardware_scope": [
+    "A5 / 950PR / ascend950pr_9579"
+   ],
+   "gain": [
+    {
+     "metric": "精度",
+     "value": "端到端 math（37*24+19=907）、中文生成、代码生成三组 prompt 全部精确/干净，零回归",
+     "source": "https://github.com/sgl-project/sglang/pull/54155",
+     "evidence": "B"
+    },
+    {
+     "metric": "吞吐",
+     "value": "c=1 31.66→57.24 tok/s（1.81×）；c=4 62.99→186.67（2.96×）；c=8 89.61→311.35（3.47×）；c=16 105.24→473.97（4.50×）；Triton 版略低（c=16 453.22）",
+     "source": "https://github.com/sgl-project/sglang/pull/54155",
+     "evidence": "B"
+    },
+    {
+     "metric": "延迟",
+     "value": "TPOT：c=1 16.74 ms、c=4 19.35 ms、c=8 21.68 ms、c=16 25.71 ms（TileLang 版）",
+     "source": "https://github.com/sgl-project/sglang/pull/54155",
+     "evidence": "B"
+    }
+   ],
+   "pitfalls": [
+    {
+     "hit": "aclnnEmbedding 直接拒绝 torch.float8_e4m3fn / float8_e5m2",
+     "fix": "根因：NPU 端 Embedding 不支持 FP8 dtype　修法：把 FP8 表 view 成 uint8 做零拷贝 F.embedding gather，再 view 回原 dtype"
+    },
+    {
+     "hit": "QSA bs=1 的 KV 写入错位/非连续，走慢回退",
+     "fix": "根因：advance indexing buffer[loc.long()] = ... 在 NPU 上对 bs=1 与非连续切片表现异常　修法：改 index_copy_(0, loc.long(), ....contiguous()) 写 key state、RoPE 位置与压缩 K"
+    },
+    {
+     "hit": "ND→NZ MoE 权重转换时峰值 OOM",
+     "fix": "根因：process_weights_after_loading 里全量转 NZ 而未同步回收已释放的 ND 张量　修法：转换后 synchronize + torch.npu.empty_cache()"
+    },
+    {
+     "hit": "QSA _logical_to_physical 的二维 gather 落到 AICPU/慢路径",
+     "fix": "根因：table[sequence_ids[:, None], safe] 二维索引　修法：摊平成一维 table_c.view(-1).index_select(...) 走 AI Core，且 NPUGraph 兼容"
+    }
+   ],
+   "maturity": "experimental",
+   "urls": [
+    "https://github.com/sgl-project/sglang/pull/54155"
+   ],
+   "evidence": "B",
+   "status": "candidate",
+   "tags": [
+    "实战案例",
+    "昇腾"
+   ],
+   "changelog": [
+    {
+     "date": "",
+     "change": "收录自案例库"
+    }
+   ],
+   "updated_at": "2026-11-22",
+   "updated_by": "案例"
+  },
+  {
    "id": "engine/vllm",
    "name": "vLLM",
    "alias": [
@@ -16827,6 +17151,36 @@
    "to": "engine/vllm-ascend",
    "type": "runs_on",
    "note": "Qwen4Exp 128K offload 在 95… 在 vLLM-Ascend 上实跑"
+  },
+  {
+   "from": "case/20261201-01",
+   "to": "engine/vllm-ascend",
+   "type": "runs_on",
+   "note": "DeepSeek-V4.1-Flash W8A8 P… 在 vLLM-Ascend 上实跑"
+  },
+  {
+   "from": "case/20261201-02",
+   "to": "engine/vllm-ascend",
+   "type": "runs_on",
+   "note": "MemcacheBackend 逐 key 串行回温… 在 vLLM-Ascend 上实跑"
+  },
+  {
+   "from": "case/20261201-03",
+   "to": "engine/vllm-ascend",
+   "type": "runs_on",
+   "note": "GLM-5.3-Flash 在 950DT 开 BT… 在 vLLM-Ascend 上实跑"
+  },
+  {
+   "from": "case/20261201-04",
+   "to": "engine/vllm-ascend",
+   "type": "runs_on",
+   "note": "DeepSeek-V4-Flash 在 A3 上 b… 在 vLLM-Ascend 上实跑"
+  },
+  {
+   "from": "case/20261201-05",
+   "to": "engine/sglang",
+   "type": "runs_on",
+   "note": "Qwen3.8-Flash-Next W4A8_MX… 在 SGLang 上实跑"
   },
   {
    "from": "engine/vllm",
