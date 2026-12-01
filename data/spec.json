@@ -1,5 +1,5 @@
 {
-  "date": "2026-12-01",
+  "date": "2026-12-02",
   "items": [
     {
       "line": "nvidia",
@@ -812,6 +812,60 @@
       "status": "可上生产"
     },
     {
+      "line": "nvidia",
+      "family": "other",
+      "name": "SGLang · Inkling-2 MTP Markov bias GEMV fold 进 draft step kernel（SM12x）",
+      "mechanism": "DSpark 每个 draft step 要对全词表算 Markov bias（201,024x256 BF16 folded head，98.16MiB），gamma=7 时每 decode round 做 7 次。本 PR 在 SM120/SM121 上新增 fold_gemv/step_latent，把 bias GEMV 折进 draft step kernel，省掉额外 GEMV launch；step_bias 与 ROCm step_fold 保持不变。不改接受判据。",
+      "engine": "SGLang",
+      "versions": "SGLang main（baseline 62c72e01/1595c8ca → 本 PR 763d8954/bc9968e1）；RTX 5090（SM120）、GB10（SM121）；Inkling-2-Mini #51926；native DSpark gamma=7；CUDA graph 与 eager 两种路径。",
+      "config": "SM12x 且 head 超过阈值时自动启用 fold；guard 在 rows<=13/gamma=0/bs=0 时跳过、0 次 fold 调用；无新增用户开关；对比同一 checkpoint cookbook 8k。",
+      "gain": "RTX 5090 live serving cookbook 8k（3 pairs）：c=1 T=0 out_tps 286.1→288.7(+0.9%)、TPOT 1.51→1.48 ms、ITL p50 11.12→10.90 ms；c=16 T=0 out_tps 1089.3→1098.6(+0.85%)、96/96 greedy 一致；teacher-forced 392/392 exact、GSM8K 1319 题 92.95%；68/68 bitwise parity rows1-17；110/110 pass RTX5090、12/12 GB10。",
+      "cost": "增益 <1%，主要体现在 ITL；c=4 T=0.8 吞吐中性甚至 0.994x；eager fallback 路径 fold-on 反增 +8.47us(+0.677%)，作者称机制未定位；只覆盖 SM12x，ROCm 不变。",
+      "pitfalls": {
+        "hit": "拿 real-checkpoint proxy 的 0.566~0.851x 当 kernel 加速，或拿 eager fallback 的负收益直接判 PR 无效。",
+        "fix": "端到端以 live serving out_tps/ITL 为准并注明 c/T 与 3 pairs 非重叠；kernel 数字注明 CUDA graph vs eager、rows 与 checkpoint 尺寸；确认 SM120/SM121 才生效。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/sgl-project/sglang/pull/53303",
+      "status": "实验性"
+    },
+    {
+      "line": "nvidia",
+      "family": "other",
+      "name": "SGLang · Hy4-Flash DSA IndexPool target-verify 缓存更新融成单 kernel",
+      "mechanism": "DFly target verify 每个 DSA 层的 IndexPool 缓存更新原是约 30 个 kernel launch（key RMSNorm + raw-key index_put + 约 20 个小 torch op + _pool_write_kernel），约 82us/层 x 12 层；本 PR 新增 Triton kernel indexpool_verify_update，把 RMSNorm、raw key 存储与分组 pooling 融成单次 launch（约 23us）。",
+      "engine": "SGLang",
+      "versions": "SGLang main（基于 #52689，本 PR merged 2026-11-30T23:28:22Z）；tencent/Hy4-flash-FP8，B300 TP4，--speculative-algorithm DFLY，--context-length 262144，--max-running-requests 128；sgl-eval 0.1.3。",
+      "config": "--speculative-algorithm DFLY --language-model-only --cuda-graph-backend-prefill disabled --context-length 262144 --max-running-requests 128；基准用 SGLANG_SIMULATE_ACC_LEN=4 固定接受长度；无新增用户开关。",
+      "gain": "random 8192/1024、5 prompts、conc1、模拟 acc len4：IndexPool verify update 30 kernels~82us→1 kernel~23us/层；TPOT 2.44→2.27 ms；decode 410→440 tok/s(+7.3%)；gsm8k200 0.97、AIME26 pass@1 0.958(230/240)/pass@4 1.0；raw-key buffer 与 FP8 index cache 在 width 2/4/6/9/17、block start 0-3 mod4、padded request 下 bitwise 相同。",
+      "cost": "增益基于模拟接受长度（SGLANG_SIMULATE_ACC_LEN=4）非真实 drafter，真实线上需复测；Base/Extra/AMD CI 全 Skipped（需 /tag-and-rerun-ci）；尝试 4-8 program 拆列方案虽 bitwise 相同但需 atomic counter+scratch，未纳入。",
+      "pitfalls": {
+        "hit": "把模拟接受长度下的 +7.3% 当真实线上收益，或忽略 CI 全 Skipped。",
+        "fix": "注明 SGLANG_SIMULATE_ACC_LEN=4 前提，真实 drafter 另测；上生产前 /tag-and-rerun-ci 跑 Base/Extra；grid 必须覆盖 W//4+1 组，否则 block start 3 mod4 时漏末行。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/sgl-project/sglang/pull/52692",
+      "status": "实验性"
+    },
+    {
+      "line": "nvidia",
+      "family": "draft",
+      "name": "TensorRT-LLM · Kimi K3 DSpark confidence 调度（自适应 draft token 数）",
+      "mechanism": "把 DSpark 的 confidence 调度（#20078，device re-ranking #21596）通过复用 DeepSeek-V4 路径扩展到 Kimi K3，不再新增 model-specific 分支；planner、cost-table 格式、CUDA graph keys 与 acceptance-length estimator 复用既有实现，按置信度自适应选 draft 长度。",
+      "engine": "TensorRT-LLM",
+      "versions": "TRT-LLM main（e2e 测于 ab2dfeba8e，重复与 TEP16 于 2c5daa2924，BF16 KV cache 于 2fa40ff538）；GB300，DEP16/TEP8/TEP16，Kimi K3，固定 K7 vs confidence K7；TEP8 用 TLLM_TRTLLMGEN_FORCE_SEPARATED_ROUTING=1。",
+      "config": "启用 DSpark confidence scheduling 复用 DeepSeek-V4 路径；TEP8 需 TLLM_TRTLLMGEN_FORCE_SEPARATED_ROUTING=1；BF16 KV cache 用 kv_cache_config.dtype auto；cost-table 由 README 命令生成。",
+      "gain": "GB300 tok/s/GPU 与 decode-only speed：DEP16 Arena-Hard c512 +3.2~4.0%/+3.3~4.2%，DEP16 ShareGPT c512 +3.9%/+0.2%，TEP8 Arena-Hard c16 +2.4~4.3%/+4.1~4.5%，TEP8 BF16 KV +1.8~5.2%/+4.8~5.2%，TEP8 ShareGPT +4.6%/+3.8%，TEP16 +0.8%/−0.2%；GSM8K TEP8 c32 fixed K7 97.04% vs confidence 96.97%；用 README cost-table confidence K7 比最佳 fixed K3 快 3.4%。",
+      "cost": "TEP16 几乎无收益且 decode-only −0.2%；e2e 列含 prefill 无 CUDA graph 的 up to 20% 噪声（decode-only 列更稳）；TEP8 需强制 separated routing（固定 K7 不开时反快 3~6%）；confidence 的 GSM8K 略低于 fixed（−0.07~0.57pp）。",
+      "pitfalls": {
+        "hit": "拿 e2e tok/s 列直接下结论（含 prefill 噪声），或在 TEP16 上期待收益。",
+        "fix": "以 decode-only speed 列为准并注明 e2e 噪声；TEP8 开 TLLM_TRTLLMGEN_FORCE_SEPARATED_ROUTING=1；cost-table 必须用 README 生成的那张，换表可能反而变慢。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/NVIDIA/TensorRT-LLM/pull/22400",
+      "status": "实验性"
+    },
+    {
       "line": "ascend",
       "family": "other",
       "name": "vllm-ascend · 通用配置与 16 token 硬上限",
@@ -1386,8 +1440,62 @@
       "evidence": "B",
       "url": "https://github.com/vllm-project/vllm-ascend/pull/21281",
       "status": "实验性"
+    },
+    {
+      "line": "ascend",
+      "family": "other",
+      "name": "vLLM-Ascend · DeepSeek V4.1 DSpark FULL replay 跳过重复 draft metadata 构建",
+      "mechanism": "Model Runner V2 + DSpark 下，DFlash proposer 在 FULL ACL graph replay 前先建一次 draft attention metadata，Ascend graph manager 随后用 active request count 与捕获 padded shape 再建一次，第一次结果只在 FULL replay 外被消费。本 PR 仅对 FULL proposal + Ascend DFlash graph manager + draft backends 非空且全为 DeepseekV41CacheBackend 跳过第一次构建；capture/eager/piecewise/混合 backend 走原路径。",
+      "engine": "vLLM-Ascend",
+      "versions": "vLLM main c410543d9；Ascend stock e4e059c5 vs 同 revision+patch；CANN 9.3；DeepSeek V4.1 Flash；16xA5，MRV2，DP16/EP16/TP1，DSpark K=5。",
+      "config": "无需配置更改；仅 FULL replay + Ascend DFlash graph manager + 全 DeepseekV41CacheBackend 路径生效；其它 replay 模式与混合 backend 保持原路径。",
+      "gain": "A5 colocated A/B，50 input、最多 4096 output(ignore_eos)、每 DP rank 16 请求、466 个纯 decode step：metadata 构建 2→1，均值 100.02→54.99us，draft preparation to completion 3184.49→3139.84us；GSM8K 1319 题 x3 before 97.42/97.19/97.12% vs after 97.19/97.27/97.42%（全过 96% 阈值）；108/112 focused CPU tests。均为 stage 计时，无端到端吞吐增益声称。",
+      "cost": "只省 draft 准备阶段约 45us/stage，无端到端吞吐数字；其它硬件与 hosted CI 在提交 head 上未验证；A5 P/D 下游 0.32 port 另测 6 轮通过。",
+      "pitfalls": {
+        "hit": "把 stage 时间降幅当端到端加速报。",
+        "fix": "按 stage timing 与 build count 验收（metadata 2→1），端到端吞吐未给、不要外推；确认 draft backends 全为 DeepseekV41CacheBackend，混合 backend 不生效。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/23110",
+      "status": "实验性"
+    },
+    {
+      "line": "ascend",
+      "family": "other",
+      "name": "vLLM-Ascend · DFlash2 grouped conv 按 speculator query width 定 block_size",
+      "mechanism": "DFlash2Qwen3DecoderLayer.__init__ 原硬编码 block_size=1+num_speculative_tokens 给 DFlashGroupedConv；当活跃 speculator 用 anchor-first query layout（每请求打包 K 个 draft query 而非 1+K）时，会让 grouped conv 跨请求边界、在 packed batch 里泄露相邻请求 hidden states。本 PR 用 _resolve_dflash_query_width 从 SpeculatorConfig.num_query_tokens 动态解析 block_size；无该字段时按各 speculator 实际 packing 宽度（DSpark sample_from_anchor 默认 True 打 K；DFlash/DFlash2/LiLiCorr 打 1+K）。",
+      "engine": "vLLM-Ascend",
+      "versions": "vLLM v0.34.0 与 c410543d 双基线；Atlas A3 NPU（前 slim revision 5f33f2f1，CANN 9.2.1）BF16；Qwen3-4B + DFlash TP1 K7 graph mode；无新增用户 API/CLI/配置。",
+      "config": "无需用户配置；block_size 由 SpeculatorConfig.num_query_tokens 或 speculator 类型自动定；DSpark sample_from_anchor=True 打 K，DFlash/DFlash2/LiLiCorr 打 1+K。",
+      "gain": "正确性修复非加速。A3 NPU：isolated BF16 DFlashGroupedConv req1_max_diff=0.0（anchor-first block_size7 与 fill-in 8）；E2E Qwen3-4B+DFlash TP1 K7 graph：8/8 请求跨 4 并发 x2 wave 完成、0 个 U+FFFD、单请求与 4 并发输出 byte-identical、mean AL 1.96（draft acceptance 13.7%）；CPU 17 passed/2 skipped(v0.34.0)、19 passed(c410543d)，broad 3943/3950 passed。",
+      "cost": "Qwen3.8-27B E2E 被无关 baseline GDN kernel error 161002 阻断；fresh GitHub CI E2E 在提交 revision 上 pending；无吞吐加速。",
+      "pitfalls": {
+        "hit": "以为这是性能 PR 期待吞吐提升，或在 1+K 的 DFlash 上复现不到跨请求泄露就判 PR 无效。",
+        "fix": "按正确性验收：anchor-first DSpark 与 fill-in DFlash 两种 packing 都要 req1_max_diff=0、0 个 U+FFFD、单请求 vs 并发 byte-identical；block_size 必须跟活跃 speculator 的 packing 宽度一致。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/23193",
+      "status": "可上生产"
+    },
+    {
+      "line": "ascend",
+      "family": "other",
+      "name": "vLLM-Ascend · PCP replay 按本地 batch 宽度收敛避免 MegaMoe 越界",
+      "mechanism": "A2（910B3）上 DeepSeek V4.1 Flash W4A8 prefill worker + PCP4 + prefix cache + bounded SWA replay + CANN MegaMoe，prefix-cache 命中后 replay plan 把每个 PCP rank pad 到合并 retained window 大小（2048 行/rank）超过 MegaMoe 容量 1128 而 abort。本 PR 用 PCP partitioner 产出的等宽 slot shard（含空 rank）约束 replay 宽度，compact PCP context 提供 replay-padded per-rank width 给 KPool，使 key all-gather 与 restore indices 用同一 rank stride。",
+      "engine": "vLLM-Ascend",
+      "versions": "4x Ascend 910B3，driver 25.5.1，CANN 9.3.0，PyTorch 2.10.0+cpu，torch-npu 2.10.0.post7，vLLM v0.34.0；reporter 在 0e32aad 两节点 A2 验证，A3 未验证。",
+      "config": "DeepSeek V4.1 Flash W4A8 + PCP4 + prefix caching + bounded SWA replay + CANN MegaMoe；无新增用户开关；release_notes/fragments/23776.yaml。",
+      "gain": "正确性修复非加速。A2 合成 batch：4 个 baseline rank 全触 1128 行 guard，patch 后 4 rank 在 2048/2176 两种场景均以 1024 行通过、全局行序列精确复原；535 tests(带 patch+v0.34.0)、560 focused tests(0e32aad)；两节点 A2 全量：16K input conc576 1728/1728 完成、128K conc256 1378/1378 完成，零 capacity error。",
+      "cost": "A3 未验证；pinned vLLM main c410543d 在 collection 前因 EagleModelMixin._aux_upstream_total_cached 导入失败停止（另由 #23977 处理）；0e32aad 测试顺序下有一处 child SIGSEGV（测试侧 follow-up 67 passed）；无吞吐数字。",
+      "pitfalls": {
+        "hit": "在 A3 或未复现 prefix-cache-hit 的场景判 PR 无效，或把 rows/rank 收敛当加速。",
+        "fix": "按容量错误消失与请求完成数验收（16K/128K 两档全完成、零 capacity error）；确认 PCP4+prefix cache+bounded replay+MegaMoe 条件；A3 上生产前补测。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/23776",
+      "status": "可上生产"
     }
   ],
   "version": "v1",
-  "generated_at": "2026-12-01T05:46:19+08:00"
+  "generated_at": "2026-12-02T05:30:40+08:00"
 }
