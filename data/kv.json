@@ -1,6 +1,6 @@
 {
   "version": "v1",
-  "generated_at": "2026-12-01T05:46:11+08:00",
+  "generated_at": "2026-12-02T05:30:24+08:00",
   "items": [
     {
       "id": "N1",
@@ -3245,6 +3245,133 @@
       },
       "url": "https://github.com/vllm-project/vllm-ascend/pull/23875",
       "status": "在读",
+      "flag": "新增"
+    },
+    {
+      "id": "N73",
+      "line": "nvidia",
+      "name": "vLLM SimpleCPUOffload 为 sliding-window drafter 单设 window pool",
+      "scenario": [
+        "S1"
+      ],
+      "layers": [
+        "L2",
+        "L1"
+      ],
+      "engine": "vLLM KV Offload SimpleCPUOffloadConnector：draft_window_pool_windows=N 时为 sliding-window drafter（如 MiniMax-M3.1-Flash，W=4096）只保存每段 prompt 末尾 W token 的 drafter KV 到独立 host pool，不再随 target KV 写进每个 CPU block；PD 分离下配在 prefill engine，下一轮增量 <W token 时读上个 request 结束的窗口，LRU 淘汰",
+      "gain": "MiniMax-M3.1-Flash TP4 / 4×MI355X：400GB tier、320-window pool 每 rank 59,270 blocks vs main 54,863(+8.0%)；100GB tier、64-window 13,715→14,868 blocks(+8.4%)。多轮 benchmark（24/32 活跃对话、约65,000 token）：重算 prompt token -29%/-22%、P90 TTFT -33%/-28%、requests/s +5%/+9%（16 对话全装得下时无差异）。4×MI355X 400GB tier 两个 20-shot GSM8K（1319 题）：pass2 从 host tier 载 94.4% prompt token，flexible-extract/strict-match pass2 main 0.9606/0.9629 → pool 0.9636/0.9651，accepted tokens/draft round 4.790/4.797 → 4.828/4.758。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "只对 sliding-window drafter 且 drafter layers 与 target 共享 KV cache group 的模型有效；16 对话全部装得下时 tier 未溢出，重算比例与 RPS 与 main 相同，24/32 对话才显现收益",
+        "consist": "pool 每窗口约 5MB/rank（W=4096 TP4），N 应≥并发对话数；742 个 CPU hit 一个未削减；GSM8K pass2 精度不降（strict-match 0.9629→0.9651）",
+        "block": "drafter KV 只在 host pool，减少每 block 无效 KV 写入；不占 decode 关键路径，收益体现在下一轮 TTFT 与重算量",
+        "engine_change": "需在 kv_connector_extra_config 设 draft_window_pool_windows: N，配在 PD 分离的 prefill engine；非 draft、未合入",
+        "active": "created 2026-12-01T16:45:07Z，非 draft，MI355X 多轮 A/B + 4×MI355X GSM8K 双跑"
+      },
+      "url": "https://github.com/vllm-project/vllm/pull/71099",
+      "status": "已验证",
+      "flag": "新增"
+    },
+    {
+      "id": "N74",
+      "line": "nvidia",
+      "name": "SGLang HiCache boot-prime：引擎启动时批量 L3→L2 KV 预热",
+      "scenario": [
+        "S3",
+        "S1"
+      ],
+      "layers": [
+        "L3",
+        "L2"
+      ],
+      "engine": "SGLang hicache boot-prime driver：--enable-boot-prime + --boot-prime-max-pages(4096) + --boot-prime-time-budget-s(15.0) + --boot-prime-candidates-file，请求无关（request-less）地在引擎启动时把 L3 前缀批量零拷贝预热到 L2；对照 stock prefetch_from_storage 需活跃请求 handle、在 scheduler loop 内逐请求排空",
+      "gain": "B300 + Mooncake(RoCE) 实测：逐请求 lazy 继承路径恢复 ~160 MB/s，批量零拷贝路径 2.1 GB/s（13×）；5.6 GB agent working set 预热 ~2.8s，落在 15s 预算内。所在仓 sglang 相关 suite 全绿（该 PR body 只给此吞吐对比，未给端到端 TTFT）。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "只解决新 replica 启动时的 L3 继承，需提供 --boot-prime-candidates-file 指明预热候选；不影响运行期按需恢复",
+        "consist": "启动期批量预热，与运行期请求解耦；内存预算由 --boot-prime-max-pages 与 time-budget 双重约束",
+        "block": "在引擎启动阶段完成，不占 decode 步；15s 时间预算上限控制冷启动代价",
+        "engine_change": "新增 4 个 flag（--enable-boot-prime 等），默认关闭；非 draft、未合入",
+        "active": "created 2026-12-01T04:34:03Z，非 draft，B300+Mooncake RoCE 吞吐实测"
+      },
+      "url": "https://github.com/sgl-project/sglang/pull/54317",
+      "status": "在读",
+      "flag": "新增"
+    },
+    {
+      "id": "N75",
+      "line": "nvidia",
+      "name": "Mooncake TENT 优化 RDMA batch submit 与 worker 路由热路径",
+      "scenario": [
+        "S3",
+        "S2"
+      ],
+      "layers": [
+        "L4",
+        "L2"
+      ],
+      "engine": "Mooncake Transfer Engine(TENT)：跨 batch item 缓存 segment snapshot / BufferDesc / uniform route，去掉分散 KV batch submitTransfer 的重复地址解析与路由查找；用于 PD 分离的 GPU→GPU 分散 KV RDMA Write",
+      "gain": "H20 + ConnectX-7，cuda:0→cuda:4 分散 KV batch RDMA Write：64×16KiB submit_p50 81.0→27.7µs(-65.8%)、eff_BW 6.67→10.62GB/s(+59.2%)；128×16KiB 154.5→50.5µs(-67.3%)、7.21→11.90GB/s(+65.0%)；128×32KiB eff_BW 13.69→22.20GB/s(+62.2%)；256×16KiB submit_p50 303.1→108.0µs(-64.4%)、7.15→12.32GB/s(+72.3%)；CPU submit 开销整体 -65%~-67%（~3×）。端到端：Qwen3-4B 1P1D 32/32 并发通过（8,701.4 tok/s 输入、613.7 tok/s 输出）；Qwen3-32B 4P4D TP4 并发 1/4/8/16 全通过（conc16 7,267.1 tok/s 输入、195.5 tok/s 输出）。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "针对分散小 block 的批量 RDMA Write 收益最大；大块连续传输收益未单列",
+        "consist": "缓存 segment snapshot 与 BufferDesc 需随段变化失效，否则路由陈旧；作者以缓存快照替代逐 item 解析，正确性经 Qwen3-4B/32B PD 全并发验证",
+        "block": "传输引擎层优化，降 CPU submit 开销与提升链路有效带宽，非 decode 计算；PD 分离 KV 传输路径",
+        "engine_change": "TENT 内部热路径优化，无新配置；非 draft、未合入；P2 常规改进",
+        "active": "created 2026-12-01T04:20:53Z，非 draft，H20+CX-7 完整 benchmark + Qwen3-4B/32B PD 正确性"
+      },
+      "url": "https://github.com/kvcache-ai/Mooncake/pull/5992",
+      "status": "已验证",
+      "flag": "新增"
+    },
+    {
+      "id": "A59",
+      "line": "ascend",
+      "name": "vLLM-Ascend KV Offload 用 aclrtMallocHost 分配精确尺寸 pinned host slab",
+      "scenario": [
+        "S1"
+      ],
+      "layers": [
+        "L2"
+      ],
+      "engine": "vLLM-Ascend KV Offload pinned host memory：把逐 tensor 向上取 2 次幂 + caching allocator 的 torch_pin 分配改为 aclrtMallocHost 单次精确尺寸 slab（不做零初始化，因 KV offload block 总被 D2H submit_store 覆盖后才 H2D submit_load）；避免 4KiB mmap+register 在 NUMA 2 的 SMMU 退化与 THP 碎片导致的注册时间尖峰",
+      "gain": "Ascend 910B4-1（A2，64GiB，HDK26.2.rc1，CANN9.2.1）+ v0.30.0 overlay：Qwen3.6-35B-A3B-w8a8 TP1 共置、cpu_bytes_to_use=32GiB/30 tensor/58.79GiB 逻辑池，host MemAvailable 下降 88,385.45→66,207.99 MiB（省 21.66GiB）、CPU KV pool 分配 ~24s→7.300s（~3.3×）、serving DMA Load/Store 23.76/24.55→23.94/23.01 GB/s（parity，≥22GB/s）、9-case 精度+两会话严格隔离 10/10 greedy token 一致。隔离 microbenchmark：32GiB torch_pin 41,075.6MiB(+25.35%) vs aclrtMallocHost 32,380.1MiB(-1.18%)；96GiB 163,525.0MiB(+66.35%) vs 98,196.7MiB(-0.11%)；700-op batched DMA NPU5/NUMA2 24.01GB/s H2D / 27.54GB/s D2H（baseline 24.49/26.41）。CPU 单测 6/6（main）与 30/30（v0.30.0 port）通过。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "多 tensor/hybrid 模型（2 次幂取整浪费大）收益最明显；单 tensor 场景收益有限",
+        "consist": "省去零初始化安全的前提是 KV offload block 在被 H2D 读之前必被 D2H submit_store 覆盖；precision 10/10 一致",
+        "block": "host 侧分配与注册优化，不占 decode 关键路径；DMA 带宽与 baseline 持平",
+        "engine_change": "在 v0.30.0 + read-only overlay 上验证，full-stack main NPU E2E 未本地跑；非 draft、未合入",
+        "active": "created 2026-12-01T14:56:09Z，非 draft，910B4-1 A2 硬件 A/B + 8-96GiB microbenchmark + 精度"
+      },
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/24156",
+      "status": "已验证",
+      "flag": "新增"
+    },
+    {
+      "id": "A60",
+      "line": "ascend",
+      "name": "vLLM-Ascend Mooncake layerwise KV offload 支持 DeepSeek V4 Flash",
+      "scenario": [
+        "S2",
+        "S4"
+      ],
+      "layers": [
+        "L2",
+        "L4"
+      ],
+      "engine": "vLLM-Ascend Mooncake layerwise KV offload 扩展到 DeepSeek V4 Flash 的 sliding-window cache group：共享 HBM buffer 跨层复用，在覆盖前保留下一 prefill chunk 所需的 KV 与 compressor state；PD 分离 P DP4 / D DP4",
+      "gain": "Ascend 950（A5），DeepSeek V4 Flash P/D 分离（P DP4、D DP4）、128K input / 1 output / 并发32：仅 prefix caching baseline 8K chunk TTFT 26.54s、16K chunk 27.98s；Mooncake KV offload on（1 prefix）8K 25.77s、16K 23.18s；（32 prefix）8K 25.55s、16K 22.93s。16K chunk TTFT 约 -15%，8K chunk 与 baseline 相当。22 个 UT（含 mock）本地通过。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "需 PD 分离 + 128K 长上下文 + 16K chunk 才见 -15%；8K chunk 无收益（与 baseline 相当）",
+        "consist": "共享 HBM buffer 跨层复用，必须在覆盖前保留下一 prefill chunk 的 KV 和 compressor state，否则相邻 chunk 读脏数据",
+        "block": "layerwise KV offload 走 prefill 路径，影响 TTFT 不影响 decode 步",
+        "engine_change": "扩展 Mooncake layerwise offload 到 DS V4 Flash 新模型路径；非 draft、未合入",
+        "active": "created 2026-12-01T02:38:24Z，非 draft，950 A5 TTFT A/B 表 + 22 UT"
+      },
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/24007",
+      "status": "已验证",
       "flag": "新增"
     }
   ]
