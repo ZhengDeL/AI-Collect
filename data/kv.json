@@ -1,6 +1,6 @@
 {
   "version": "v1",
-  "generated_at": "2026-12-02T05:30:24+08:00",
+  "generated_at": "2026-12-03T05:29:53+08:00",
   "items": [
     {
       "id": "N1",
@@ -3372,6 +3372,132 @@
       },
       "url": "https://github.com/vllm-project/vllm-ascend/pull/24007",
       "status": "已验证",
+      "flag": "新增"
+    },
+    {
+      "id": "N76",
+      "line": "nvidia",
+      "name": "SGLang HiCache MHA host pool 全层批量 JIT H2D 恢复",
+      "scenario": [
+        "S2",
+        "S1"
+      ],
+      "layers": [
+        "L2",
+        "L1"
+      ],
+      "engine": "SGLang hicache：MHATokenToKVPoolHost.can_load_to_device_all_layer / load_to_device_all_layer + L2TransferEngine.submit_host_to_device 快路径，把原逐层 H2D 提交合并为一次全层 restore；严格守卫（仅 MHATokenToKVPoolHost 本体、io_backend=kernel、layout in page_first/layer_first、can_use_jit、层未解包、指针表合法），用于 decode host-receive 与 decode retraction 的 host-pool 恢复路径；兼容 NHD/HND 与 strided device rows",
+      "gain": "RTX 4090（sm_89，PCIe Gen4 x16，NUMA-pinned）bfloat16 MHA KV pool，head_dim=128，散乱 page/token 索引，15 组配置全过 full-pool byte equality。CPU 提交延迟中位数（50 次，submit_host_to_device，36 layers/8 heads/page_first/64 tokens）：338.98→55.61µs（-83.59%）；256 tokens 337.57→55.17µs（-83.66%）；1024 tokens 336.30→55.29µs（-83.56%）。测试 test_hicache.py 170 passed/1 skipped、test_hicache_hnd.py 19 passed、test_mem_pool_host.py 40 passed、test_decode_hicache_l2.py 5 passed 等全绿。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "只对 MHA host pool 且 io_backend=kernel、JIT 可用、层未解包（target_layer_num==layer_num）的路径生效；Asymmetric/HiSparse/MXFP8 子类、非恒等 layer_mapper、非 draft、带 on_layer_done 回调时回落逐层循环",
+        "consist": "15 组配置 restore 前后 full-pool 字节完全一致；SGLANG_TEST_HICACHE_H2D_DELAY_CYCLES 非 0 时禁用快路径（测试注入延迟用）",
+        "block": "降 host 提交延迟与短序列恢复延迟，走 decode host-receive / retraction 路径；不占 decode 计算步",
+        "engine_change": "在 L2TransferEngine 与 MHATokenToKVPoolHost 内新增守卫与快路径，无新配置；非 draft、未合入",
+        "active": "created 2026-12-02T09:07:06Z，非 draft，RTX4090/CUDA13.0/PyTorch2.14.1 完整 microbenchmark + 多组 registered test"
+      },
+      "url": "https://github.com/sgl-project/sglang/pull/54658",
+      "status": "已验证",
+      "flag": "新增"
+    },
+    {
+      "id": "N77",
+      "line": "nvidia",
+      "name": "Mooncake Store SSD offload 引入最小多线程机制",
+      "scenario": [
+        "S3",
+        "S1"
+      ],
+      "layers": [
+        "L3"
+      ],
+      "engine": "Mooncake Store SSD 二级卸载：为 SSD offload 读写引入最小 worker 多线程（8 workers），冷 O_DIRECT 读、16MiB 对象；4×NVMe RAID0 上提升本地 SSD 层的读写带宽",
+      "gain": "4×NVMe RAID0，8GiB payload、16MiB objects、冷 O_DIRECT 读、单次运行：write 2.65→8.9 GB/s、read 2.69→9.0 GB/s（8 workers）；byte-exact 校验 1024 objects、0 errors，四种 worker 配置的设备计数器均与 payload 匹配。改动 554 insertions / 31 deletions（含注释与声明，约 430 代码行），小改动免 RFC。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "本地 SSD 层（L3）冷读收益最大；Workers 数需按设备 RAID 并行度调，文中只给 8 workers 一档",
+        "consist": "1024 objects byte-exact 0 errors，设备计数器与 payload 一致；冷 O_DIRECT 绕过页缓存，验证了真实落盘路径",
+        "block": "SSD 读写为异步 worker，不阻塞 decode 步；带宽提升来自并发而非减少数据量",
+        "engine_change": "Mooncake Store 内部多线程机制，无新配置；非 draft、未合入",
+        "active": "created 2026-12-02T11:39:13Z，非 draft，4×NVMe RAID0 完整带宽 A/B + byte-exact 校验"
+      },
+      "url": "https://github.com/kvcache-ai/Mooncake/pull/6043",
+      "status": "已验证",
+      "flag": "新增"
+    },
+    {
+      "id": "N78",
+      "line": "nvidia",
+      "name": "vLLM KV Offload 把 store 复制移出 host 关键路径",
+      "scenario": [
+        "S1"
+      ],
+      "layers": [
+        "L1",
+        "L2"
+      ],
+      "engine": "vLLM KV Offload：把 CPU offload 的 store 复制从 host 同步关键路径挪走（lag 路径），保持吞吐不变的前提下降低 TTFT/TPOT 尾延迟；对照 blocking 路径做 flush-heavy 与常规 bench 双场景 A/B",
+      "gain": "常规场景吞吐持平（7.95 req/s at 8 offered；31.4 req/s at 32 offered）：blocking TTFT p50 19.3ms/p99 30.6ms/TPOT p50 2.4ms → lag TTFT p50 19.1ms/p99 28.6ms/TPOT p50 2.4ms。flush-heavy 场景（96 GPU blocks、max-model-len 2048、512-in/32-out、150 prompts、32 req/s）：blocking 31.43 req/s TTFT p50 17.8ms/p99 40.3ms → lag 31.42 req/s TTFT p50 18.5ms/p99 43.6ms（此场景 p99 略升）。测试 offloading_connector 727 passed/10 failed/2 skipped、test_cpu_offloading_lag_store 1 passed、gpu_worker 47 passed/5 skipped、fs 30 passed。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "常规场景 TTFT p99 有改善（30.6→28.6ms），但 flush-heavy 场景 p99 反升（40.3→43.6ms）、吞吐全程持平；不是普遍正向收益",
+        "consist": "store 复制异步化需保证 block 在被复用前完成写；作者以 lag 路径 + flush-heavy 对照验证，10 个 failed 测试需关注",
+        "block": "目标就是把 store 复制移出 host 关键路径，减少同步阻塞",
+        "engine_change": "改 KV Offload connector 的 store 提交路径；非 draft、未合入",
+        "active": "created 2026-12-02T12:01:55Z，非 draft，双场景 vllm bench serve A/B + 多组单测"
+      },
+      "url": "https://github.com/vllm-project/vllm/pull/71301",
+      "status": "在读",
+      "flag": "新增"
+    },
+    {
+      "id": "A61",
+      "line": "ascend",
+      "name": "vLLM-Ascend preempt offload DMA 批量化 + 交错 K/V 合并",
+      "scenario": [
+        "S1"
+      ],
+      "layers": [
+        "L1",
+        "L2"
+      ],
+      "engine": "vLLM-Ascend KV Offload 抢占卸载：用 swap_blocks_batch 替代逐块 .copy_() 循环，并做相邻 spec/run 合并（_merge_adjacent_batch_specs / _coalesce_block_pairs / _build_batch_descriptors）把交错 K/V 视图配对；naive batch 因展开 20 个 strided K/V 视图产生 1800 个小 DMA descriptor 反而降速 ~15%，配对后降到 310–450 个 descriptor（fallback=0）",
+      "gain": "Ascend 910B4-1 64GiB（HDK26.2.rc1，CANN9.2.1）+ v0.30.0 overlay，Qwen3.6-35B-A3B-w8a8 TP1、5 次真实 decode 阶段 D2H 抢占 + 5 次 H2D 恢复、每次 15 blocks/361.27MB：baseline .copy_() 循环 600 ops、D2H 158.76ms(11.38GB/s)/H2D 149.78ms(12.06GB/s)/合计 308.53ms(11.71GB/s)；naive batch 1800 ops 合计 356.50ms(0.87×反而降)；本 PR 配对 K/V 310–450 ops、D2H 87.00ms(20.76GB/s,1.83×)/H2D 96.10ms(18.80GB/s,1.56×)/合计 183.10ms(19.73GB/s,1.69×)，cross-arm token 12/12 全一致。微基准（同 15-block 布局、310 ops）D2H 26.08GB/s(13.85ms,2.03×)、H2D 23.80GB/s(15.18ms,1.58×)，接近 PCIe Gen4 上限。单测 6/6 + 现有 63 passed。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "只对 hybrid KV（交错 Full-Attention K/V + Mamba SSM/Conv）在抢占卸载路径有效；非连续 row payload 或非 NPU tensor 回落逐块 copy",
+        "consist": "配对 K/V 后 cross-arm token 12/12（6/6 seq + 6/6 conc）完全一致；descriptor 用非 pinned host int64，异步 buffer 保留到 event 完成",
+        "block": "降 decode 阶段抢占 D2H/H2D 传输耗时，不占 decode 计算；但抢占本身由调度触发",
+        "engine_change": "只 mount preempt_offload/worker.py overlay 验证，full-stack main NPU E2E 未跑；非 draft、未合入",
+        "active": "created 2026-12-01T23:58:39Z，非 draft，910B4-1 真实抢占 A/B + 微基准 + 12/12 token parity"
+      },
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/24175",
+      "status": "已验证",
+      "flag": "新增"
+    },
+    {
+      "id": "A62",
+      "line": "ascend",
+      "name": "vLLM-Ascend Mooncake V2 layerwise 块与地址准备优化",
+      "scenario": [
+        "S2"
+      ],
+      "layers": [
+        "L2",
+        "L4"
+      ],
+      "engine": "vLLM-Ascend Mooncake V2 layerwise serving：transfer columns 用连续 uint64 数组走原生 array API（无则回落）、预分配最终 batch 地址数组、同一 scheduler step 内共享 cached-prefix readiness event、省略被驱逐的 sliding-window 历史，并解除 32 线程 metaserver 元数据请求上限；PD 分离 P/D 各 8 实例",
+      "gain": "CPU worker 单线程（131072-token 缓存前缀、block/kernel=128、44 层、碎片源块、7 样本中位数、mock transport）：preallocation 前后 64→82.74ms→70.33ms(-15.0%)、128→168.83ms→142.57ms(-15.6%)。A3 16×64GiB NPU（8P+8D，TP1/DP8/EP8，65536-token 共享前缀 512 请求 burst）：Mean TTFT 8.402→8.725s、P50 9.164→9.061s、P95 13.047→13.714s、吞吐 35.798→33.438 req/s、总 server CPU 1134.77→836.80 CPU-s；512/512 全完成、P 命中率约 98.44%。作者注明小延迟差异非统计显著性、burst 共享前缀非持续生产负载。测试 2818 passed/14 warnings。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "CPU 侧准备耗时降 15%，但 A3 端到端 TTFT 升降不一（Mean/P95 反升）、吞吐略降，作者明确说非显著性；收益主要在 CPU-s（-26%）而非稳定 TTFT",
+        "consist": "uint64  ndarray 保持地址精度 >2^53；high-address 两个 case 在 scalar arithmetic 修复前失败、修复后通过；512 并发 pending metaserver 请求含失败/shutdown 检查",
+        "block": "layerwise 地址准备在 host 侧，集中在 P worker（461.53 vs 120.68 CPU-s）；不直接占 decode 步",
+        "engine_change": "无新配置键；非 draft、未合入",
+        "active": "created 2026-12-02T09:09:03Z，非 draft，CPU 准备 microbenchmark + A3 16 卡 burst A/B + 2818 passed"
+      },
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/24305",
+      "status": "在读",
       "flag": "新增"
     }
   ]
