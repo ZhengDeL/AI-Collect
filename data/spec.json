@@ -1,5 +1,5 @@
 {
-  "date": "2026-12-02",
+  "date": "2026-12-03",
   "items": [
     {
       "line": "nvidia",
@@ -866,6 +866,78 @@
       "status": "实验性"
     },
     {
+      "line": "nvidia",
+      "family": "other",
+      "name": "vLLM · GLM-5.3-Flash Hopper 全专用解码（fused KDA core + DSpark MTP）",
+      "mechanism": "latency_specialized 专用解码路径对 GLM-5.3-Flash Hopper TP4 默认开启：把 fused top-k finalize+shared add+TP all-reduce+mHC+RMSNorm、CuTe KDA core（conv+F_B+recurrence+gated RMSNorm）、q/kv norm→fused W_UK 投影+KV 写+FlashInfer SM90 MLA、top-k pools→fused expansion+remap 到物理 KV slot、CuTe gate/up GEMV+SwiGLU→CuTe down GEMV（GEMV 内 FP8 激活量化）融合进 DSpark MTP 一步；对比 main 的 attention/MoE 输出→TP all-reduce→residual add+RMSNorm",
+      "engine": "vLLM",
+      "versions": "vLLM main（PR #70003），Hopper SM90（H100/H800），GLM-5.3-Flash",
+      "config": "对 GLM-5.3-Flash Hopper TP4 eligible 部署 latency_specialized by default；DSpark MTP draft；vllm bench serve random dataset",
+      "gain": "E2E 吞吐 +11.8%~12.0%（PR 标题/正文）；serving 样本 output 472.66 tok/s、req 0.46 req/s、peak 125.00 tok/s、mean TTFT 38.31ms/median 39.36ms/P99 43.67ms、mean TPOT 2.08ms/median 1.77ms/P99 3.84ms、acceptance 61.12%、accept len 4.06、accepted 24721",
+      "cost": "仅 GLM-5.3-Flash Hopper TP4 eligible 部署生效，其他模型/拓扑需单独适配；多条专用内核增加编译与维护成本",
+      "pitfalls": {
+        "hit": "正文两组 serving 数字 472.66 vs 472.08 tok/s 极接近，+11.8~12.0% 来自与 main 的完整对照而非这两行相减",
+        "fix": "引用加速比须看与 main 的对照表，main 的完整 baseline tok/s 原文未查到，不外推。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/vllm-project/vllm/pull/70003",
+      "status": "实验性"
+    },
+    {
+      "line": "nvidia",
+      "family": "other",
+      "name": "SGLang · Inkling-2 SM120 CUDA MXFP8 verify attention",
+      "mechanism": "rel_bias_partials(verify=True) 在 SM90/SM12x full attention（window_size_left=None）+MXFP8 KV scales+1≤batch≤8+非 batch 分支条件下 dispatch 到 CUDA rel_verify_full_mxfp8 kernel 替代 Triton decode_partials；112/672 verify partials 走 CUDA，profile 采样 112/112 命中",
+      "engine": "SGLang",
+      "versions": "torch 2.14.1+cu130、triton 3.8.0、cuda 13.0；RTX 5090(SM120)、DGX Spark GB10(SM121)",
+      "config": "full attention + MXFP8 KV scales + batch 1..8；AB/BA 交错 CUDA-graph timing 3 次中位数；speedup=base_us/cand_us",
+      "gain": "RTX 5090 41/45 活跃 CUDA shape 胜（3/3 separated，1.02x–1.31x），含全部 10 个 B=8 shape（1.10x–1.28x）；GB10 最高 1.38x（1,8192,65：51.93→36.94µs）；5090 (1,32768,257) 52.03→39.74µs(1.31x)；mainA vs mainB logprob diff 0.000000（3578/3578 prefill top-1、640/640 decode token、6/6 exact）",
+      "cost": "接受长度在 6-prompt ablation 中 4/6 双向漂移（m2048 7.11→6.40），greedy 一致但采样 accept length 波动；RTX PRO 6000 未复测",
+      "pitfalls": {
+        "hit": "接受长度 m2048 7.11→6.40 下降",
+        "fix": "kernel 对 logprob 无损但改变采样路径 accept length，采样部署须复测接受率；base A/A 噪声地板 5090 0.998x–1.002x。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/sgl-project/sglang/pull/53301",
+      "status": "实验性"
+    },
+    {
+      "line": "nvidia",
+      "family": "other",
+      "name": "SGLang · verify 阶段保留 custom logit processor 的 overlap scheduling",
+      "mechanism": "sampling barrier（原 grammar barrier）按请求返回每个 custom logit processor 将追加到 req.output_ids 的 token（decode 的 accepted run，经 grammar 裁剪）；resolve_output_ids 在 decode 后解析 accepted run/grammar cut/离批，保证 overlap 下历史正确；decode 吞吐只计 row 真正 commit 的 token",
+      "engine": "SGLang",
+      "versions": "SGLang main（PR #52497）",
+      "config": "ThinkingBudget processor：4 prompts × budget 8/13/21 × {row-prefix, first-row-only} × {greedy, sampled}，单请求 overlap；另 4 轮双 GPU balanced 并排",
+      "gain": "ThinkingBudget 每请求带 processor 3933→4645 tok/s(+18%)；双 GPU 并排 processor case 3956→4228 tok/s(+7%)，无 processor case 4587 vs 4416（在轮次波动内）",
+      "cost": "barrier 需额外回传 token 元数据，带来少量 host 开销；无 custom logit processor 的 verify 场景无收益",
+      "pitfalls": {
+        "hit": "无 processor 场景 4587 vs 4416 差异落在四轮波动内，不能算收益",
+        "fix": "只在带 custom logit processor 的 verify 场景宣称加速；GPU 单测 test_verify_custom_logit_processor.py 等全过。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/sgl-project/sglang/pull/52497",
+      "status": "可上生产"
+    },
+    {
+      "line": "nvidia",
+      "family": "other",
+      "name": "TensorRT-LLM · Kimi K3.1 Helix 投机步间减少 device 操作",
+      "mechanism": "Helix(TP1×CP8) 生成服务器在相邻投机步间准备 attention metadata：把原本在 CUDA graph 外的 device 工作/小 kernel 链（attention-residual 单一 refresh、Helix verify groups fused launch、staged uploads）合并，逐步数延迟",
+      "engine": "TensorRT-LLM",
+      "versions": "GB300，MXFP4 checkpoint，DSpark draft length 5，disaggregated TEP8 context + 8-GPU Helix decode（MoE split 4×2）",
+      "config": "1 request、约 8K prompt；single refresh / fused launch / staged uploads / 四 PR 叠加（switch on/off）",
+      "gain": "decode step 中位 9.49→9.38ms(-1.2%)、9.80→9.69ms(-1.1%)；fused launch 9.37→9.32ms(-0.5%)；staged uploads 9.30→9.25ms(-0.6%)；四 PR 叠加 switches on 四 cell -7.1%/-1.2%/-0.3%/-9.5%；GSM8K(1319) 97.04% exact、DSpark accept len 3.95",
+      "cost": "单 PR 收益 <1.2%，需四 PR 叠加才显著；TEP decode server 8K/1req cell +0.8% 轻微回退",
+      "pitfalls": {
+        "hit": "同代码两次启动 8K/1req cell 相差最多 0.9%（9.02 vs 9.10ms），单项 -0.5%~-1.2% 落在噪声内",
+        "fix": "以四 PR 叠加多次启动中位数为准，别拿单项小数宣称加速。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/NVIDIA/TensorRT-LLM/pull/23180",
+      "status": "实验性"
+    },
+    {
       "line": "ascend",
       "family": "other",
       "name": "vllm-ascend · 通用配置与 16 token 硬上限",
@@ -1494,8 +1566,44 @@
       "evidence": "B",
       "url": "https://github.com/vllm-project/vllm-ascend/pull/23776",
       "status": "可上生产"
+    },
+    {
+      "line": "ascend",
+      "family": "other",
+      "name": "vLLM-Ascend · A3 HiSparse resolver union 向量化 + emit pass 合并",
+      "mechanism": "HiSparse 稀疏验证 resolver 内核把逐 token 标量 page-table 读取改成向量并集+向量 miss count+inline emit，去掉独立 publish pass（miss_mask kwarg 保留但被忽略）；每 AI core 拥有一个 request group 遍历 4×2048 token",
+      "engine": "vLLM-Ascend",
+      "versions": "vLLM-Ascend A3；baseline upstream ebaaeeec5b50a5769cf665666072a0db62df8645；aclnn op 包 035d7482(baseline)/04d8f953(PR)",
+      "config": "cols=480/hot=10240/2 resident pages；miss 5%/30%/100%；MTP0(1 row)/MTP1(2 rows)/MTP3(4 rows) × req 8/16/48；16-rank serving ITL",
+      "gain": "resolver kernel 生产形状 2.96→0.79ms/次；16-rank serving decode ITL 改善约 22%；MTP3 miss100% 5850→2115µs(-64%)、MTP1 miss100% 3103→1305µs(-58%)、MTP0 miss100% 1955→961µs(-51%)；page-table 标量 load 降 3×",
+      "cost": "收益随 miss rate 增大；miss 5% 下 MTP0 仅约 -44%；无 API/配置/默认行为/输出变化，现有部署自动获得改善",
+      "pitfalls": {
+        "hit": "早期朴素向量化尝试在部分场景反而 6.6%/8.2% 变慢",
+        "fix": "最终用向量并集+inline emit 才拿到收益，别用朴素向量化版本；CPU 侧 warm 路径仅 0.4% 与计算重叠。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/22666",
+      "status": "实验性"
+    },
+    {
+      "line": "ascend",
+      "family": "other",
+      "name": "SGLang NPU · QSA prefill Indexer+Sparse Attention 跨 TP 分片（A3）",
+      "mechanism": "把 QSA（query sparse attention）的 prefill Indexer 打分/Top-K 与 Sparse Attention 按 TP rank 切分 query rows（每 target layer 每 rank 4096 query rows，原 16384），降低单 rank KV slot 查找与 sparse partial 成本；为 verify 阶段稀疏选择供数",
+      "engine": "SGLang NPU",
+      "versions": "Ascend A3，Qwen3.8-Flash-Next BF16，TP8，NEXTN，Decode NPU Graph",
+      "config": "16384-token prefill chunk、8 output tokens、temp 0、5-shot、concurrency 32；paired cold-prefix 请求 TTFT 中位数；输入 4K/16K/32K/65K/131K/262K",
+      "gain": "TTFT 5.727→4.526s(-21.0%)；4K -14.5%、16K -21.6%、32K -22.8%、65K -23.8%、131K -26.1%、262112 -29.3%(103.86→73.43s)；rank0 Indexer 打分+Top-K 68.8→13.6ms、KV slot lookup 1471→475ms、SparseAttention grouped_partials 1953→1602ms；GSM8K 197/200(98.5%)",
+      "cost": "通信无 compute overlap 部分 447→695ms 上升；收益在 prefill 阶段而非投机 decode 吞吐；长输入收益更大、4K 仅 -14.5%",
+      "pitfalls": {
+        "hit": "communication without compute overlap 从 447ms 增到 695ms",
+        "fix": "分片越细通信越多，须在长 prompt 场景才净赚，短 prompt 收益有限。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/sgl-project/sglang/pull/52834",
+      "status": "实验性"
     }
   ],
   "version": "v1",
-  "generated_at": "2026-12-02T05:30:40+08:00"
+  "generated_at": "2026-12-03T05:30:06+08:00"
 }
