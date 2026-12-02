@@ -1,9 +1,9 @@
 {
  "schema_version": "1.0",
- "generated_at": "2026-12-01T09:30:14+08:00",
+ "generated_at": "2026-12-02T09:30:12+08:00",
  "counts": {
-  "nodes": 268,
-  "edges": 289
+  "nodes": 273,
+  "edges": 294
  },
  "views": [
   {
@@ -13772,6 +13772,308 @@
    "updated_by": "案例"
   },
   {
+   "id": "case/20261202-01",
+   "type": "case",
+   "name": "DeepSeek-V4.1-Flash-1017 在…",
+   "one_line": "A5 长压崩溃：QuantSparseLightningIndexer 的 _mix_aic kernel 报 aivec error（subErrType 0x4），同机还留下 281 TB 的残缺 _host.o",
+   "why": "DeepSeek-V4.1-Flash-1017 在 A5 950DT 上压测崩节点：QuantSparseLightningIndexer 的 _mix_aic kernel 报 aivec error（subErrType 0x4），同机还留下 281 TB 的残缺 _host.o",
+   "principle": "未查到",
+   "stack": [
+    "ascend"
+   ],
+   "domains": [
+    "parallel"
+   ],
+   "engines": [
+    "vllm-ascend"
+   ],
+   "hardware_scope": [
+    "A5 / 950DT / ascend950dt_9582"
+   ],
+   "gain": [
+    {
+     "metric": "吞吐",
+     "value": "未给（崩溃场景）",
+     "source": "https://github.com/vllm-project/vllm-ascend/issues/24165",
+     "evidence": "C"
+    }
+   ],
+   "pitfalls": [
+    {
+     "hit": "An error occurs on the device(chipId:0, dieId:0), the serial number is 4, the error is aivec error, core id is 52, error code = 0 ... The extend info: errcode:(0) errorStr: timeout or trap error. subErrType: 0x4.",
+     "fix": "根因：原文未定位；符号表已指出出错 kernel 为 `kernel_QuantSparseLightningIndexer_..._mix_aic+0x7b0`，PC 从 0x12037fff9800 跑到 0x12037fffc5ac；同一 worker 的 aivec 核 52–57 连续报错　修法：未给；issue 仍是 open，作者只提供日志"
+    },
+    {
+     "hit": "[ERROR] IDEDD ... .o] incomplete, fileSize=281472243579976, expect=66760, an incomplete _host.o may remain on disk.",
+     "fix": "根因：崩溃时 kernel 符号定位器读到的 host.o 文件大小字段异常（281 TB），与 expect 66760 不符　修法：未给；排障时应先清掉残留 _host.o，否则后续复编可能复用坏对象"
+    }
+   ],
+   "maturity": "experimental",
+   "urls": [
+    "https://github.com/vllm-project/vllm-ascend/issues/24165"
+   ],
+   "evidence": "C",
+   "status": "candidate",
+   "tags": [
+    "实战案例",
+    "昇腾"
+   ],
+   "changelog": [
+    {
+     "date": "",
+     "change": "收录自案例库"
+    }
+   ],
+   "updated_at": "2026-11-22",
+   "updated_by": "案例"
+  },
+  {
+   "id": "case/20261202-02",
+   "type": "case",
+   "name": "A3 1P1D 的 DeepSeek-V4-W8A8…",
+   "one_line": "服务健壮性（非多模态模型的图片请求）：本该 400 的校验错误穿透 ASGI，拖成 204 s Notify Wait 超时并让 aclnnDynamicQuantV2 以 507001 退出进程",
+   "why": "A3 1P1D 的 DeepSeek-V4-W8A8 收到一条带图请求：本该 400 的校验错误穿透 ASGI，拖成 204 s Notify Wait 超时并让 aclnnDynamicQuantV2 以 507001 退出进程",
+   "principle": "未查到",
+   "stack": [
+    "ascend"
+   ],
+   "domains": [
+    "multimodal"
+   ],
+   "engines": [
+    "vllm-ascend"
+   ],
+   "hardware_scope": [
+    "A3 / 910C / 910_93（集算子里出现 ReduceScatterFastDoubleRingFor91093Executor）"
+   ],
+   "gain": [
+    {
+     "metric": "延迟",
+     "value": "失败请求拖到 204 s（Notify Wait timeout=204s）",
+     "source": "https://github.com/vllm-project/vllm-ascend/issues/23989",
+     "evidence": "C"
+    }
+   ],
+   "pitfalls": [
+    {
+     "hit": "ValueError: <model> is not a multimodal model（在 mm_registry.create_processor 抛出），但请求没有直接返回 400",
+     "fix": "根因：校验异常发生在 chat render 阶段，未被转成 HTTP 4xx，而是一路穿透 ASGI，触发后续集合通信与量化算子　修法：未给；作者请求改成「请求校验阶段返回 400」"
+    },
+    {
+     "hit": "An timeout occurs when the Notify register waits for execution. Waiting peer rank: 3 ... tag[ReduceScatter_group_name_StringReduceScatterFastDoubleRingFor91093Executor_device] ... aclrtLaunchKernelWithHostArgs failed: 507001 → aclnnDynamicQuantV2 ... The proce",
+     "fix": "根因：上游异常导致某 rank 不再参与集合通信，对端等 Notify 204 s 超时；随后 DynamicQuant 内核下发失败（507001），进程退出　修法：未给；排障可先 `ASCEND_LAUNCH_BLOCKING=1` 拿准确栈"
+    }
+   ],
+   "maturity": "experimental",
+   "urls": [
+    "https://github.com/vllm-project/vllm-ascend/issues/23989"
+   ],
+   "evidence": "C",
+   "status": "candidate",
+   "tags": [
+    "实战案例",
+    "昇腾"
+   ],
+   "changelog": [
+    {
+     "date": "",
+     "change": "收录自案例库"
+    }
+   ],
+   "updated_at": "2026-11-22",
+   "updated_by": "案例"
+  },
+  {
+   "id": "case/20261202-03",
+   "type": "case",
+   "name": "GigaChat3.1-10B-A1.8B（v_he…",
+   "one_line": "MLA 算子（npu_ring_mla 支持面）：合法规格但 ring 算子只认 128 头；改用 FIA+LSE 合并后跑通",
+   "why": "GigaChat3.1-10B-A1.8B（v_head_dim 192、32 头）在 910B 上必崩 AtbRingMLAGetWorkspaceSize：合法规格但 ring 算子只认 128 头；改用 FIA+LSE 合并后跑通",
+   "principle": "未查到",
+   "stack": [
+    "ascend"
+   ],
+   "domains": [
+    "serving"
+   ],
+   "engines": [
+    "vllm-ascend"
+   ],
+   "hardware_scope": [
+    "A2 / 910B（Atlas A2，64 GB）"
+   ],
+   "gain": [
+    {
+     "metric": "精度",
+     "value": "未给（workaround 后做端到端验证，原文称「verified end-to-end」）",
+     "source": "https://github.com/vllm-project/vllm-ascend/issues/24161",
+     "evidence": "B"
+    },
+    {
+     "metric": "延迟",
+     "value": "未给；崩溃发生在首个真实 prefill（1066 / 1049 token）",
+     "source": "https://github.com/vllm-project/vllm-ascend/issues/24161",
+     "evidence": "B"
+    }
+   ],
+   "pitfalls": [
+    {
+     "hit": "AtbRingMLAGetWorkspaceSize 崩溃，ATB 不给任何原因（ATB_LOG_LEVEL=DEBUG + ASCEND_GLOBAL_LOG_LEVEL=2 也只有 OpParamMaker.cpp:454）",
+     "fix": "根因：npu_ring_mla 实际只接受 128 头；该模型 push 到 (queryD=192,keyD=192,valueD=192) 后才调用 ring 路径，而 FIA 文档里 192/192/192 是合法组合 → 崩在算子能力面而非规格非法　修法：上游建议加维度 guard 回退到非 ring prefill；作者 workaround 是文件级 patch `vllm_ascend/attention/mla_v1.py`，把 2 处 npu_ring_mla 换成基于 npu_fused_infer_attention_score 的 shim"
+    },
+    {
+     "hit": "0.11.0 上 profile_run 通过、首个真实 prefill 才炸；0.13.0 上 profile_run 里就炸",
+     "fix": "根因：两条版本线的 MLA 后端在 profile 阶段是否真正执行 ring 算子不同　修法：不要用「profile_run 过了」当通过标准；用 ≥1000 token 的真实 prefill 验"
+    },
+    {
+     "hit": "合成矩阵：H=32/H=64 在 v_head 192 下返回全零（不报错）；H=128/v=128 在自建 harness 里 workspace FAIL",
+     "fix": "根因：ring 算子对头数/维度组合的行为不一致，静默返回零比崩更危险　修法：作者建议上游补维度 guard；自测必须比对数值而非只看不崩"
+    }
+   ],
+   "maturity": "experimental",
+   "urls": [
+    "https://github.com/vllm-project/vllm-ascend/issues/24161"
+   ],
+   "evidence": "B",
+   "status": "candidate",
+   "tags": [
+    "实战案例",
+    "昇腾"
+   ],
+   "changelog": [
+    {
+     "date": "",
+     "change": "收录自案例库"
+    }
+   ],
+   "updated_at": "2026-11-22",
+   "updated_by": "案例"
+  },
+  {
+   "id": "case/20261202-04",
+   "type": "case",
+   "name": "A2 上开 enable_npugraph_ex 直…",
+   "one_line": "图模式（npugraph_ex 导入）：npugraph_ex 只存在于 torch_npu.dynamo 下；先 import torch_npu.dynamo 后 TP4/c=8 起服，TPOT 22.5 ms、318 tok/s",
+   "why": "A2 上开 enable_npugraph_ex 直接 ModuleNotFoundError：npugraph_ex 只存在于 torch_npu.dynamo 下；先 import torch_npu.dynamo 后 TP4/c=8 起服，TPOT 22.5 ms、318 tok/s",
+   "principle": "未查到",
+   "stack": [
+    "ascend"
+   ],
+   "domains": [
+    "serving"
+   ],
+   "engines": [
+    "vllm-ascend"
+   ],
+   "hardware_scope": [
+    "A2 / 910B（Atlas 800I A2）"
+   ],
+   "gain": [
+    {
+     "metric": "吞吐",
+     "value": "workaround 后 c=8 输出吞吐 318 tok/s",
+     "source": "https://github.com/vllm-project/vllm-ascend/issues/24037",
+     "evidence": "B"
+    },
+    {
+     "metric": "延迟",
+     "value": "workaround 后 TPOT 22.5 ms",
+     "source": "https://github.com/vllm-project/vllm-ascend/issues/24037",
+     "evidence": "B"
+    }
+   ],
+   "pitfalls": [
+    {
+     "hit": "ModuleNotFoundError: No module named 'npugraph_ex'（编译期，npugraph_ex_compile() 里直接 import npugraph_ex）",
+     "fix": "根因：该镜像里 npugraph_ex 不是顶层包，而是 torch_npu.dynamo.npugraph_ex；顶层别名只有在 `import torch_npu.dynamo` 之后才注册；except ImportError 里的 `import torchair` 同样失败　修法：在 import 前先 `import torch_npu.dynamo`；同一问题还在 static_kernel.py 与 passes/base_pattern.py 两处，建议抽 ensure_npugraph_ex_aliases()"
+    },
+    {
+     "hit": "验证：`python3 -c \"import npugraph_ex\"` 报错，改为 `import torch_npu.dynamo, npugraph_ex` 后指向 site-packages/torch_npu/dynamo/npugraph_ex/__init__.py",
+     "fix": "根因：同上　修法：同上；注意 #22908 说 import npugraph_ex 会替换 vLLM 的 SIGTERM/SIGINT 处理器，shim 应只留在图编译路径内"
+    }
+   ],
+   "maturity": "experimental",
+   "urls": [
+    "https://github.com/vllm-project/vllm-ascend/issues/24037"
+   ],
+   "evidence": "B",
+   "status": "candidate",
+   "tags": [
+    "实战案例",
+    "昇腾"
+   ],
+   "changelog": [
+    {
+     "date": "",
+     "change": "收录自案例库"
+    }
+   ],
+   "updated_at": "2026-11-22",
+   "updated_by": "案例"
+  },
+  {
+   "id": "case/20261202-05",
+   "type": "case",
+   "name": "Qwen3-30B-A3B-W8A8 + 专家 Lo…",
+   "one_line": "LoRA 与 ACLGraph 捕获：两 rank 都在 AlltoAllV 捕获期报 CANN 107028，改 eager 后 14 组请求全对",
+   "why": "Qwen3-30B-A3B-W8A8 + 专家 LoRA 在 950DT 双卡上 DP2+EP 开 FULL_DECODE_ONLY：两 rank 都在 AlltoAllV 捕获期报 CANN 107028，改 eager 后 14 组请求全对",
+   "principle": "未查到",
+   "stack": [
+    "ascend"
+   ],
+   "domains": [
+    "serving"
+   ],
+   "engines": [
+    "vllm-ascend"
+   ],
+   "hardware_scope": [
+    "A5 / 950DT / ascend950dt_9582"
+   ],
+   "gain": [
+    {
+     "metric": "精度",
+     "value": "eager 下 14 组请求比对全对（含混合 adapter 与 base 请求、DP 对端空闲）",
+     "source": "https://github.com/vllm-project/vllm-ascend/issues/24052",
+     "evidence": "B"
+    },
+    {
+     "metric": "吞吐",
+     "value": "未给（图模式下起不来）",
+     "source": "https://github.com/vllm-project/vllm-ascend/issues/24052",
+     "evidence": "B"
+    }
+   ],
+   "pitfalls": [
+    {
+     "hit": "ACLGraph capture 期两 rank 都报 CANN 错误 107028，服务还没接请求就退出",
+     "fix": "根因：原文未给出根因；已缩小到「专家 LoRA + DP2 + EP + FULL_DECODE_ONLY」组合，并用不含权重的独立复现证明：NPUGraph 捕获里 `torch.npu.Event.record/synchronize` 就抛错，eager 下同样的 Event 正常　修法：未给；临时用 --enforce-eager（eager 下 14 组请求全对）"
+    },
+    {
+     "hit": "无权重最小复现：torch.add 在 eager 下 event.synchronize() 成功；同一个 event 在 with torch.npu.graph(graph) 里 record/synchronize 直接抛 CANN 错误",
+     "fix": "根因：图捕获期间 Event 语义与 eager 不同（原文给出可跑片段）　修法：未给；作者用它做上游复现件"
+    }
+   ],
+   "maturity": "experimental",
+   "urls": [
+    "https://github.com/vllm-project/vllm-ascend/issues/24052"
+   ],
+   "evidence": "B",
+   "status": "candidate",
+   "tags": [
+    "实战案例",
+    "昇腾"
+   ],
+   "changelog": [
+    {
+     "date": "",
+     "change": "收录自案例库"
+    }
+   ],
+   "updated_at": "2026-11-22",
+   "updated_by": "案例"
+  },
+  {
    "id": "engine/vllm",
    "name": "vLLM",
    "alias": [
@@ -17181,6 +17483,36 @@
    "to": "engine/sglang",
    "type": "runs_on",
    "note": "Qwen3.8-Flash-Next W4A8_MX… 在 SGLang 上实跑"
+  },
+  {
+   "from": "case/20261202-01",
+   "to": "engine/vllm-ascend",
+   "type": "runs_on",
+   "note": "DeepSeek-V4.1-Flash-1017 在… 在 vLLM-Ascend 上实跑"
+  },
+  {
+   "from": "case/20261202-02",
+   "to": "engine/vllm-ascend",
+   "type": "runs_on",
+   "note": "A3 1P1D 的 DeepSeek-V4-W8A8… 在 vLLM-Ascend 上实跑"
+  },
+  {
+   "from": "case/20261202-03",
+   "to": "engine/vllm-ascend",
+   "type": "runs_on",
+   "note": "GigaChat3.1-10B-A1.8B（v_he… 在 vLLM-Ascend 上实跑"
+  },
+  {
+   "from": "case/20261202-04",
+   "to": "engine/vllm-ascend",
+   "type": "runs_on",
+   "note": "A2 上开 enable_npugraph_ex 直… 在 vLLM-Ascend 上实跑"
+  },
+  {
+   "from": "case/20261202-05",
+   "to": "engine/vllm-ascend",
+   "type": "runs_on",
+   "note": "Qwen3-30B-A3B-W8A8 + 专家 Lo… 在 vLLM-Ascend 上实跑"
   },
   {
    "from": "engine/vllm",
