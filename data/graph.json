@@ -1,9 +1,9 @@
 {
  "schema_version": "1.0",
- "generated_at": "2026-12-02T09:30:12+08:00",
+ "generated_at": "2026-12-03T09:25:31+08:00",
  "counts": {
-  "nodes": 273,
-  "edges": 294
+  "nodes": 278,
+  "edges": 299
  },
  "views": [
   {
@@ -14074,6 +14074,334 @@
    "updated_by": "案例"
   },
   {
+   "id": "case/20261203-01",
+   "type": "case",
+   "name": "310P3 上 W8A16 原生加载不了；自适配跑通…",
+   "one_line": "中型 8B–32B（310P3 量化）",
+   "why": "310P3 上 W8A16 原生加载不了；自适配跑通后 decode 反比 FP16 慢 4.1×，根因是每层在线 Transpose+反量化",
+   "principle": "未查到",
+   "stack": [
+    "ascend"
+   ],
+   "domains": [
+    "quantization"
+   ],
+   "engines": [
+    "vllm-ascend"
+   ],
+   "hardware_scope": [
+    "300I DUO / 310P | 310P3"
+   ],
+   "gain": [
+    {
+     "metric": "精度",
+     "value": "W8A16 适配后精度正常（原文口径：模型加载、推理、精度均正常）；FP16 与 W8A8_DYNAMIC 对照全量数据集复现同一劣化趋势",
+     "source": "https://github.com/vllm-project/vllm-ascend/issues/24235",
+     "evidence": "B"
+    },
+    {
+     "metric": "吞吐",
+     "value": "bs1 / 100 token 实测：FP16 17.1 tok/s、W8A8_DYNAMIC 26.0 tok/s（1.5×）、W8A16 4.2 tok/s（比 FP16 慢 4.1×）；500 条真实业务输入 TP2 纯 decode：40.1 / 8.4 tok/s（W8A16 慢 4.8×）",
+     "source": "https://github.com/vllm-project/vllm-ascend/issues/24235",
+     "evidence": "B"
+    },
+    {
+     "metric": "延迟",
+     "value": "每 token 耗时：FP16 58.4 ms、W8A8_DYNAMIC ~38.5 ms、W8A16 237 ms",
+     "source": "https://github.com/vllm-project/vllm-ascend/issues/24235",
+     "evidence": "B"
+    },
+    {
+     "metric": "显存/内存",
+     "value": "未给显存占用；单算子 profile 显示 aclnnWeightQuantBatchMatmulV2 单次约 121 µs（Transpose 42.9 + 反量化 46.6 + TransData 20.2 + MatMul 11.3），FP16 matmul 对照 7.5 µs",
+     "source": "https://github.com/vllm-project/vllm-ascend/issues/24235",
+     "evidence": "B"
+    }
+   ],
+   "pitfalls": [
+    {
+     "hit": "ValueError: Unsupported quant_type=W8A16 for layer_type=linear.",
+     "fix": "根因：vllm-ascend 0.30.0 的 310P 平台有独立 scheme registry（vllm_ascend/_310p/quantization/methods/registry.py），只注册 W8A8 系列；本地查不到后抛 NotImplementedError，不回落到主线 registry　修法：自适配：在 310P 本地 registry 注册继承主线 AscendW8A16LinearMethod 的 scheme，覆写 process_weights_after_loading（antiquant_scale/offset 转 FP16；跳过 maybe_trans_nz 保持 ND）"
+    },
+    {
+     "hit": "AclNN_Parameter_Error EZ1001: not implemented for DT_FLOAT, should be in dtype support list [DT_FLOAT16]",
+     "fix": "根因：主线 W8A16 的 process_weights_after_loading 保留 FP32 antiquant_scale/offset，310P 的 aclnnWeightQuantBatchMatmulV2 内核对 FP32 不支持　修法：antiquant_scale/offset 转 FP16 后再调内核"
+    },
+    {
+     "hit": "npu_weight_quant_batchmatmul 对 FRACTAL_NZ 权重输出偏离（实测 maxdiff≈247.4）",
+     "fix": "根因：310P3 的 aclnnWeightQuantBatchMatmulV2 对 NZ 布局 int8 权重数值完全错误；不 transpose 直接 NZ 则报 The k of x and weight should be equal（x_k 2560 vs weight_k 1024）　修法：无修复；只能退回 ND 在线转换路径，代价就是每层每 forward 重复 Transpose+TransData"
+    },
+    {
+     "hit": "（性能现象，无报错）W8A16 decode 比 FP16 慢 4.1×",
+     "fix": "根因：ND 路径下每层重做在线布局转换与反量化，真正的矩阵乘只占 11.3/121 µs；248 层 × ~121 µs ≈ 30 ms/tok 纯 NPU 时间　修法：原文未给解；期望是补 310P 的离线 NZ 融合路径，或对齐 W8A8_DYNAMIC 的 npu_quant_matmul 路径"
+    }
+   ],
+   "maturity": "experimental",
+   "urls": [
+    "https://github.com/vllm-project/vllm-ascend/issues/24235"
+   ],
+   "evidence": "B",
+   "status": "candidate",
+   "tags": [
+    "实战案例",
+    "昇腾"
+   ],
+   "changelog": [
+    {
+     "date": "",
+     "change": "收录自案例库"
+    }
+   ],
+   "updated_at": "2026-11-22",
+   "updated_by": "案例"
+  },
+  {
+   "id": "case/20261203-02",
+   "type": "case",
+   "name": "DeepSeek-V4.1-Flash decode…",
+   "one_line": "大模型与 MoE（PD 分离 + Engram host offload）",
+   "why": "DeepSeek-V4.1-Flash decode DP16/TP1 开 engram dp_shared_memory，注册到 194.55 GiB 后 aclrtHostRegisterV2 rc=207001",
+   "principle": "未查到",
+   "stack": [
+    "ascend"
+   ],
+   "domains": [
+    "parallel"
+   ],
+   "engines": [
+    "vllm-ascend"
+   ],
+   "hardware_scope": [
+    "A3 / 910C / 910_93 | Atlas 800I A3"
+   ],
+   "gain": [
+    {
+     "metric": "精度",
+     "value": "未给（初始化阶段即失败）",
+     "source": "https://github.com/vllm-project/vllm-ascend/issues/24303",
+     "evidence": "B"
+    },
+    {
+     "metric": "显存/内存",
+     "value": "每 rank 注册 host 内存：91.55 + 11.44 + 91.55 + 11.44 = 206.00 GiB；第 4 次注册（累计 194.55 GiB）触发 rc=207001",
+     "source": "https://github.com/vllm-project/vllm-ascend/issues/24303",
+     "evidence": "B"
+    }
+   ],
+   "pitfalls": [
+    {
+     "hit": "RuntimeError: Engram shared-memory initialization failed: rank 0: RuntimeError: aclrtHostRegisterV2 failed: rc=207001 size=12288533824",
+     "fix": "根因：内核日志 devmm 侧 Send message failed (ret=-12 = -ENOMEM)、Map shm fail (map_type=3) —— 失败点在 devmm 的 shm→device 映射，不是 host 内存不足；与 device 空闲 HBM 强相关（6.1 GiB 全成功、5.8 GiB 第 4 次失败）　修法：原文未给修复；可行方向：减少每 rank 映射量（改 TP 切分/减表）、留足每卡空闲 HBM、或改用非 dp_shared_memory 的 offload 方式"
+    },
+    {
+     "hit": "（同一根因的并发态）16 进程并发时失败 rank 每次不同（0/1/6），串行注册也无改善",
+     "fix": "根因：多进程映射同一批 /dev/shm 段时，devmm 侧资源竞争放大 -ENOMEM　修法：原文未给；作者已排除 host 侧限制（RAM/THP/ulimit/cgroup 均不是瓶颈）"
+    }
+   ],
+   "maturity": "experimental",
+   "urls": [
+    "https://github.com/vllm-project/vllm-ascend/issues/24303"
+   ],
+   "evidence": "B",
+   "status": "candidate",
+   "tags": [
+    "实战案例",
+    "昇腾"
+   ],
+   "changelog": [
+    {
+     "date": "",
+     "change": "收录自案例库"
+    }
+   ],
+   "updated_at": "2026-11-22",
+   "updated_by": "案例"
+  },
+  {
+   "id": "case/20261203-03",
+   "type": "case",
+   "name": "910B2 上 BF16 K-only LoRA 的…",
+   "one_line": "LoRA 服务（图模式正确性）",
+   "why": "910B2 上 BF16 K-only LoRA 的 raw logprobs 在 eager 与 ACLGraph 下不一致（第 2 位置 maxdiff 0.052887），根因是 packed QKV Triton 分支的舍入差异",
+   "principle": "未查到",
+   "stack": [
+    "ascend"
+   ],
+   "domains": [
+    "serving"
+   ],
+   "engines": [
+    "vllm-ascend"
+   ],
+   "hardware_scope": [
+    "A2 / 910B / 910B2"
+   ],
+   "gain": [
+    {
+     "metric": "精度",
+     "value": "第 2 位置 8 条输入全部差异：默认图 vs eager maxdiff 0.052887；绕过 Triton 的图 vs eager 0；eager 强制 Triton vs 默认图 0.052887；HF/PEFT CPU FP32 参考：eager MAE 0.028110 / Triton MAE 0.027229（max 0.048410 / 0.054418）；历史 trained-adapter fixture 最大差 0.432461",
+     "source": "https://github.com/vllm-project/vllm-ascend/issues/24371",
+     "evidence": "B"
+    }
+   ],
+   "pitfalls": [
+    {
+     "hit": "（无报错）图模式与 eager 的固定 token 分数不一致",
+     "fix": "根因：packed QKV 的 Triton LoRA 分支把 FP32 expand accumulator 加到 BF16 base 再 cast 回，回退路径先把 LoRA delta 物化成 BF16 再加；8,192 个 K 元素里 640 个不同、maxdiff 0.015625（非零 base addend 时）　修法：原文未给修复；结论是「绕过 packed QKV Triton 分支」可让图与 eager 对齐，代价是丢该分支的加速"
+    },
+    {
+     "hit": "（回归风险）带训练权重的 fixture 最大差 0.432461",
+     "fix": "根因：同上，且随 adapter 权重统计变化　修法：原文建议为固定 token 分数定回归容差，并把该 public fixture 纳入成对 main 版本的设备检查"
+    }
+   ],
+   "maturity": "experimental",
+   "urls": [
+    "https://github.com/vllm-project/vllm-ascend/issues/24371"
+   ],
+   "evidence": "B",
+   "status": "candidate",
+   "tags": [
+    "实战案例",
+    "昇腾"
+   ],
+   "changelog": [
+    {
+     "date": "",
+     "change": "收录自案例库"
+    }
+   ],
+   "updated_at": "2026-11-22",
+   "updated_by": "案例"
+  },
+  {
+   "id": "case/20261203-04",
+   "type": "case",
+   "name": "A5 950DT 四机 PD",
+   "one_line": "大模型与 MoE（A5 图回放挂死）：GLM-5.3-W8A8C8-mxfp8 首个真实请求触发 NPUGraph.replay 永久挂死，AICore 99% 空转死循环",
+   "why": "A5 950DT 四机 PD：GLM-5.3-W8A8C8-mxfp8 首个真实请求触发 NPUGraph.replay 永久挂死，AICore 99% 空转死循环",
+   "principle": "未查到",
+   "stack": [
+    "ascend"
+   ],
+   "domains": [
+    "parallel"
+   ],
+   "engines": [
+    "vllm-ascend"
+   ],
+   "hardware_scope": [
+    "A5 / 950DT"
+   ],
+   "gain": [
+    {
+     "metric": "精度",
+     "value": "未给（挂死）",
+     "source": "https://github.com/vllm-project/vllm-ascend/issues/24375",
+     "evidence": "B"
+    },
+    {
+     "metric": "延迟",
+     "value": "graph capture 977 s / 1.53 GiB；首请求 KV 拉取 950–1189 ms（123 ranges，4 TP rank 全成功）后挂死",
+     "source": "https://github.com/vllm-project/vllm-ascend/issues/24375",
+     "evidence": "B"
+    },
+    {
+     "metric": "显存/内存",
+     "value": "挂死时 HBM 98%，AICore 99%",
+     "source": "https://github.com/vllm-project/vllm-ascend/issues/24375",
+     "evidence": "B"
+    }
+   ],
+   "pitfalls": [
+    {
+     "hit": "EngineCore 永久挂死；worker 停在 NPUGraph.replay (torch_npu/npu/graphs.py:641)；npu-smi 显示 Aicore Usage Rate 99、HBM 98；停服时 glibc `malloc(): unsorted double linked list corrupted`",
+     "fix": "根因：不是锁等待而是 NPU 内核死循环；触发请求 123 ranges（其余 rank 44），首个真实 replay 的 batch 形状与 dummy 捕获形状不同；怀疑 #23353（12-02 合入，改动 multistream_overlap_shared_expert 与图回放交互）　修法：原文未做单变量验证；已知 11-27 基准镜像不复现 → 回退镜像可绕"
+    },
+    {
+     "hit": "EngineCore 每分钟刷 No available shared memory broadcast block found in 60 seconds",
+     "fix": "根因：engine 侧等 worker 返回，shm_broadcast 空转（py-spy: Poller.poll / SpinCondition.wait shm_broadcast.py:224）　修法：同上是症状而非根因；P 侧最终 KV lease 过期 force free"
+    },
+    {
+     "hit": "（已排除）MooncakeConnectorV2 与 EPLB",
+     "fix": "根因：按 #24332 语义热修 GlobalTE.register_buffer() 回 first-batch-only 后仍挂死；D 侧无 --enable-eplb　修法：排除这两条，不要继续往 connector 查"
+    }
+   ],
+   "maturity": "experimental",
+   "urls": [
+    "https://github.com/vllm-project/vllm-ascend/issues/24375"
+   ],
+   "evidence": "B",
+   "status": "candidate",
+   "tags": [
+    "实战案例",
+    "昇腾"
+   ],
+   "changelog": [
+    {
+     "date": "",
+     "change": "收录自案例库"
+    }
+   ],
+   "updated_at": "2026-11-22",
+   "updated_by": "案例"
+  },
+  {
+   "id": "case/20261203-05",
+   "type": "case",
+   "name": "A3 TP8 起 GLM-4.6V W8A8",
+   "one_line": "大模型与 MoE（TP8 shared-expert 宽度约束）：shared-expert gate_up 宽度 352 不满足 %64，aclnnDequantSwigluQuantV2 tiling 失败，8 die 全退",
+   "why": "A3 TP8 起 GLM-4.6V W8A8：shared-expert gate_up 宽度 352 不满足 %64，aclnnDequantSwigluQuantV2 tiling 失败，8 die 全退",
+   "principle": "未查到",
+   "stack": [
+    "ascend"
+   ],
+   "domains": [
+    "parallel"
+   ],
+   "engines": [
+    "vllm-ascend"
+   ],
+   "hardware_scope": [
+    "A3 / 910C / 910_93"
+   ],
+   "gain": [
+    {
+     "metric": "精度",
+     "value": "未给（warmup 阶段即崩）",
+     "source": "https://github.com/vllm-project/vllm-ascend/issues/24223",
+     "evidence": "B"
+    }
+   ],
+   "pitfalls": [
+    {
+     "hit": "EZ9999: Invalid shape for x, actual: 352, reason: lastdimSize of x must be divisible by 64 [FUNC:GetShapeAttrsInfoInner][FILE:dequant_swiglu_quant_tiling.cpp][LINE:516] → RuntimeError: call aclnnDequantSwigluQuantV2 failed → DequantSwigluQuant do tiling failed",
+     "fix": "根因：vllm_ascend/ops/fused_moe/shared_experts.py 的 AscendSharedExperts._select_mlp_path() 对 W8A8/W4A8 shared expert 无条件选 A8_INT_FUSED，_run_a8_int_mlp() 调 npu_dequant_swiglu_quant；A2/A3 的 DSK tiling 要求 x.shape[-1] % 64 == 0 且 ≥128（WholeReduceMax 每行读 64 个），TP8 下 2×1408/8=352 不满足　修法：原文未给 patch；已知 workaround：TP4（704=11×64）可正常起服，或换 BF16（TP8 不受影响）；改 batch/序列/EP/通信融合都无效，因为都不改变本地 gate_up 宽度"
+    },
+    {
+     "hit": "（对照）MXFP shared-expert 路径不会这么崩",
+     "fix": "根因：_can_fuse_w8a8_mxfp_activation 会先检查 SWIGLU_MX_INPUT_ALIGNMENT，而 INT 路径没有宽度契约守卫　修法：修复方向：INT 路径加同样的对齐检查，不满足时回退非融合 linear"
+    }
+   ],
+   "maturity": "experimental",
+   "urls": [
+    "https://github.com/vllm-project/vllm-ascend/issues/24223"
+   ],
+   "evidence": "B",
+   "status": "candidate",
+   "tags": [
+    "实战案例",
+    "昇腾"
+   ],
+   "changelog": [
+    {
+     "date": "",
+     "change": "收录自案例库"
+    }
+   ],
+   "updated_at": "2026-11-22",
+   "updated_by": "案例"
+  },
+  {
    "id": "engine/vllm",
    "name": "vLLM",
    "alias": [
@@ -17513,6 +17841,36 @@
    "to": "engine/vllm-ascend",
    "type": "runs_on",
    "note": "Qwen3-30B-A3B-W8A8 + 专家 Lo… 在 vLLM-Ascend 上实跑"
+  },
+  {
+   "from": "case/20261203-01",
+   "to": "engine/vllm-ascend",
+   "type": "runs_on",
+   "note": "310P3 上 W8A16 原生加载不了；自适配跑通… 在 vLLM-Ascend 上实跑"
+  },
+  {
+   "from": "case/20261203-02",
+   "to": "engine/vllm-ascend",
+   "type": "runs_on",
+   "note": "DeepSeek-V4.1-Flash decode… 在 vLLM-Ascend 上实跑"
+  },
+  {
+   "from": "case/20261203-03",
+   "to": "engine/vllm-ascend",
+   "type": "runs_on",
+   "note": "910B2 上 BF16 K-only LoRA 的… 在 vLLM-Ascend 上实跑"
+  },
+  {
+   "from": "case/20261203-04",
+   "to": "engine/vllm-ascend",
+   "type": "runs_on",
+   "note": "A5 950DT 四机 PD 在 vLLM-Ascend 上实跑"
+  },
+  {
+   "from": "case/20261203-05",
+   "to": "engine/vllm-ascend",
+   "type": "runs_on",
+   "note": "A3 TP8 起 GLM-4.6V W8A8 在 vLLM-Ascend 上实跑"
   },
   {
    "from": "engine/vllm",
