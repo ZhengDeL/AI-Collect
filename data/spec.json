@@ -1,5 +1,5 @@
 {
-  "date": "2026-12-03",
+  "date": "2026-12-04",
   "items": [
     {
       "line": "nvidia",
@@ -938,6 +938,78 @@
       "status": "实验性"
     },
     {
+      "line": "nvidia",
+      "family": "other",
+      "name": "SGLang · Kimi K3.1 verify lm_head 走 megakernel 单 split-K GEMM",
+      "mechanism": "K3.1 目标验证图里 lm_head 原是 cuBLAS split-K GEMM（nvjet_sm103_tst_64x8_64x16，1120 CTA）+ cublasLt::splitKreduce_kernel 两次 launch 与中间 gap；本 PR 通过 kernel_plugins 的 attach_verify_head（weights_view 阶段、graph capture 前调用，按 verify row 数决定是否启用）把 verify lm_head 合成单个 split-K GEMM，省掉 splitKreduce 与 logit-scale 两个小 kernel 及其 launch gap",
+      "engine": "SGLang",
+      "versions": "Kimi K3.1 (moonshotai/Kimi-K3.1-Pro) + DFlash drafter (RadixArk/Kimi-K3.1-Dflash2-Preview-v2)，GB300×16 TP16 / 4 主机，SGLang main（PR #53970）+ companion sgl-nvidia-mega verify head",
+      "config": "c1，simulated acceptance=4.01（SGLANG_SIMULATED_ACCEPTANCE），Nsight Systems 测 verify tail；whole-line 对比同 commit 同参数 megakernel off 的 native SGLang",
+      "gain": "verify tail（末 MoE 尾到 verify launch 结束）35.6→29.7/29.7/29.2 µs/round（p90 36.3→30.3），省 5.9µs/round；decode tok/s/user（whole-line vs native SGLang）2K 333→500(+50%)、16K 305→512(+68%)、64K 332→548(+65%)；GSM8K-200 0.990 vs 0.990",
+      "cost": "需 companion sgl-nvidia-mega verify head，缺它 hook 保持 None；无 SGLang 内建单测；GEMM 本体 26µs 两臂相同，收益全在小 kernel/launch gap",
+      "pitfalls": {
+        "hit": "把 whole-line vs native SGLang 的 +50~68% 当成这一个 PR 的 solo 收益，或把 simulated acceptance 4.01 当真实接受率。",
+        "fix": "原文明确 measurement-only / simulated acceptance，须标注整条 serve line 对比（megakernel off）而非单 PR A/B；真实接受率场景的收益未单独量化。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/sgl-project/sglang/pull/53970",
+      "status": "实验性"
+    },
+    {
+      "line": "nvidia",
+      "family": "draft",
+      "name": "TensorRT-LLM · DSpark fused RMSNorm+RoPE 按 row-stride 直读免拷贝",
+      "mechanism": "cute_dsl_dspark_rmsnorm_rope 原先把 [N,D] 行先 .contiguous() 拷成紧凑 buffer 再算 RMSNorm+RoPE；本 PR 让 kernel 直接从更宽张量按行 stride S>=D 读取，去掉一次拷贝和一次 launch；MLADSparkForCausalLM.precompute_context_kv 直接传 latent[:,layer_idx] 不再 .contiguous()",
+      "engine": "TensorRT-LLM",
+      "versions": "B200 / VR200 / H200，CUPTI 计时（cold L2，100 次中位），DSpark MLA drafter（PR #22040，源自 Kimi K3 MLPerf 分支 feats/k3_26.08 的 e8a5275c4f）",
+      "config": "65536 rows of one MLA drafter layer；BF16 [N,D] row stride S>=D；MLA latent 512 维 norm + RoPE cos/sin FP32 [N,32,2]",
+      "gain": "单调用 GPU 时间：B200 1.9–4.0x（118→30µs @65536 rows）、VR200 2.4–6.4x（119→19µs）、H200（无融合 kernel，走 eager PyTorch）1.08–1.10x（918→832µs）；少行场景单次拷贝约 4µs，65536 行拷贝 B200 88µs / VR200 100µs；strided 行最多比紧凑行慢 6%",
+      "cost": "仅 >=2 行有效（单行本就紧凑）；端到端 serving 速度未测；H200 只省 MLA drafter 的拷贝、增益有限",
+      "pitfalls": {
+        "hit": "拿 kernel 级 1.9–6.4x 当端到端加速倍数，或把 VR200 新卡数字套到 H100/H200 部署。",
+        "fix": "明确 kernel 级、cold-L2 100 次中位、E2E 未测；VR200/H200 分列硬件标注，主流 H200 只 1.08–1.10x。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/NVIDIA/TensorRT-LLM/pull/22040",
+      "status": "实验性"
+    },
+    {
+      "line": "nvidia",
+      "family": "other",
+      "name": "vLLM · Laguna DFlash SWA 层保留滑动窗口 KV cache",
+      "mechanism": "DFlash drafter 中带 sliding-window attention 的层被错误分配到 full KV cache，本 PR 让 Laguna DFlash 的 SWA 层继续挂在 sliding-window KV cache 上，避免额外 KV 槽位占用；main 683e390ccc vs 本 PR 对照",
+      "engine": "vLLM",
+      "versions": "vLLM main（PR #71155），1×B200，poolside/Laguna-XS-2.1-NVFP4 + poolside/Laguna-XS-2.1-DFlash-NVFP4",
+      "config": "pytest tests/v1/e2e/spec_decode/acceptance_rates/dflash/test_dflash.py -k laguna-nvfp4；GSM8K 与长上下文两条 acceptance 测试",
+      "gain": "GPU KV cache 容量 1,717,179→1,824,426 tokens（+6.2%）；GSM8K accuracy/acceptance length 两侧均 0.895/3.05，长上下文 accept len 两侧均 3.822（精度与接受率无损）",
+      "cost": "显存收益非吞吐加速；仅对带 SWA 层的 DFlash drafter 有效，其他模型无变化",
+      "pitfalls": {
+        "hit": "把 KV 容量 +6.2% 说成吞吐加速。",
+        "fix": "这是正确性/显存修复，接受长度与精度逐项不变；吞吐数字原文未给，写未查到。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/vllm-project/vllm/pull/71155",
+      "status": "可上生产"
+    },
+    {
+      "line": "nvidia",
+      "family": "draft",
+      "name": "SGLang · Gemma-4 目标上让 DFlash draft 正确运行",
+      "mechanism": "修两个独立问题：①Gemma-4 把 lm_head 绑到只读整词表 nn.Embedding，candidate_topk 在 TP 下崩溃，改为兼容 tied head；②DFlash draft 无自身 embedding、复用 target 的 get_input_embeddings()，而 Gemma-4 该模块会乘 sqrt(hidden_size)，导致 draft 输入被放大，修正掉重复 scale",
+      "engine": "SGLang",
+      "versions": "Gemma-4-31B-it FP8 TP2 on H200，drafter RedHatAI/gemma-4-31B-it-speculator.dflash2，fp8 KV（PR #52081）",
+      "config": "SPEED-Bench throughput_8k c16 测 accept len；GSM8K 5-shot 1319 题 greedy；fa3 draft attention",
+      "gain": "acceptance length 4.42–4.45、GSM8K 0.926–0.928（本 PR）；对照：只做 top-k 修复（输入仍带 embed_scale）的另一 DFlash2 draft 只有 accept len 2.2，加 scale 修复后达 4.29",
+      "cost": "正确性修复，吞吐未测（原文指向 #52080）；仅针对 Gemma-4 这类 tied-head + 带 embed_scale 的目标模型",
+      "pitfalls": {
+        "hit": "把 2.2→4.29 的 accept len 差当成同一 drafter 的稳定加速倍数。",
+        "fix": "这组数字来自另一个 DFlash2 draft 的修复前后对照，须注明 drafter 不同、是接受长度非吞吐；吞吐数字未在本 PR 给。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/sgl-project/sglang/pull/52081",
+      "status": "可上生产"
+    },
+    {
       "line": "ascend",
       "family": "other",
       "name": "vllm-ascend · 通用配置与 16 token 硬上限",
@@ -1602,8 +1674,44 @@
       "evidence": "B",
       "url": "https://github.com/sgl-project/sglang/pull/52834",
       "status": "实验性"
+    },
+    {
+      "line": "ascend",
+      "family": "other",
+      "name": "vLLM-Ascend · 310P MRv2 异步 MTP step 0 降 host 准备开销",
+      "mechanism": "310P 无 Triton，postprocess_sampled() 里 RejectionSampler310V2.synchronize_cpu() 立即阻塞 host ~22–24ms 等主图完成，造成 Main Graph→MTP Draft Graph 串行气泡 ~3.8–4.2ms/step；本 PR 把 CPU 同步与 _commit 记账推迟到 MTP step 0 入队之后，device 侧 prepare_prefill_inputs_cpu 泛化支持均匀/变长/混合 prefill+decode/chunked prefill/DP>1，K>=2 走 CPU decode 输入准备，target 与 bonus argmax 合并成一次 pass",
+      "engine": "vLLM-Ascend",
+      "versions": "Ascend 310P（300I DUO）MRv2，commit a2413e5fe vs 0713 MRv1 baseline，Qwen3.6-35B-A3B W8A8 / Qwen3.6-27B，TP2 colocated P+D，AISBench 合成负载（PR #23211）",
+      "config": "同主机同卡、same_synthetic_prompts；MTP K=1/2/3；BS 1..8、输入/输出 512..8192；GSM8K 全量；4 个改动文件全在 vllm_ascend/_310p/worker/v2/*",
+      "gain": "MTP=1：20/20 cases 全部优于 0713（输出吞吐 +0.70%~+36.86%，TPOT -1.13%~-27.47%）；样例 BS1 512/512 40.47→42.50 tok/s(+5.00%)、TTFT 984.4→894.7ms；MTP=2：2/2 +1.82%/+6.22%；GSM8K 1262/1319=95.68%、0 失败请求；profile 显示 Main_ArgMax→MTP_ArgMax 空闲降到 0.48–0.50ms/step",
+      "cost": "MTP=3 反而 -8.53%/-16.36%（K>2 ACLGraph replay 与 K>=2 device decode slots 拆到后续 PR）；仅 310P 生效，不改共享 Ascend 文件",
+      "pitfalls": {
+        "hit": "把 MTP=1 的 +36.86% 当全配置通用收益，或忽略 MTP=3 的负收益。",
+        "fix": "按 K 分列：K=1/2 全面改善、K=3 明显回退，须写明 K>2 优化未含在本 PR；场景为 310P colocated P+D 合成负载。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/23211",
+      "status": "可上生产"
+    },
+    {
+      "line": "ascend",
+      "family": "other",
+      "name": "vLLM-Ascend · A3 GDN 准备统一与自适应行切分",
+      "mechanism": "把 GDN（Gated DeltaNet）prefill/decode 准备路径统一并按行数自适应切分，A3 上按 resident row 数选 tiling，减少逐行标量准备与重复 kernel；PR head 67bf135f，rebase 到 main 65ada0c4 / b20486de",
+      "engine": "vLLM-Ascend",
+      "versions": "Ascend 910_9382(A3) 单卡 NPU6（部分数据），vLLM-Ascend on main 504edf31c，BF16 TP2+MTP3 / W8A8 TP2 FULL_DECODE_ONLY / W8A8 TP1 1P1D（PR #23401）",
+      "config": "BF16 TP2+MTP3 长上下文 16K/64K/128K，phase-weighted 双 rank 累计 GDN device kernel 时间；W8A8 TP2 GSM8K；W8A8 TP1 NPU6 1P1D 并发 1/2；610 CPU 测试通过",
+      "gain": "长上下文 GDN 相关 device kernel 时间/采样 step 下降 34.72%(16K)/27.94%(64K)/39.52%(128K)；早期 PR 版本 W8A8 TP2 MEDIAN 输出吞吐 +2.76%、batch latency -2.69%（三轮）；单调用宽 1024 行 11.73→5.16µs；4/8 token 公开调用 device kernel 6.25→1.59/8.13→1.99µs",
+      "cost": "W8A8 TP1 1P1D 吞吐 143.39→142.77(-0.44%)/206.31→205.77(-0.26%) 微降，batch latency 不变；alternating eager TP2 A/B 未建立稳定增益或回退；E2E serving 无稳定收益结论",
+      "pitfalls": {
+        "hit": "拿早期版本的 +2.76% 吞吐或纯 device kernel 时间降幅当本 PR 当前 E2E 结论。",
+        "fix": "原文标注 +2.76% predates later revision；当前 head 的 alternating A/B 无稳定增益，须如实写 E2E 未确立、仅 device 侧改善；A2/A5 与更广模型模式 pending。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/23401",
+      "status": "实验性"
     }
   ],
   "version": "v1",
-  "generated_at": "2026-12-03T05:30:06+08:00"
+  "generated_at": "2026-12-04T05:34:06+08:00"
 }
