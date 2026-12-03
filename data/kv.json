@@ -1,6 +1,6 @@
 {
   "version": "v1",
-  "generated_at": "2026-12-03T05:29:53+08:00",
+  "generated_at": "2026-12-04T05:33:58+08:00",
   "items": [
     {
       "id": "N1",
@@ -3497,6 +3497,134 @@
         "active": "created 2026-12-02T09:09:03Z，非 draft，CPU 准备 microbenchmark + A3 16 卡 burst A/B + 2818 passed"
       },
       "url": "https://github.com/vllm-project/vllm-ascend/pull/24305",
+      "status": "在读",
+      "flag": "新增"
+    },
+    {
+      "id": "N79",
+      "line": "nvidia",
+      "name": "SGLang PD 分离：EAGLE/MTP draft D2H 与 _DeviceRows 状态交接异步化",
+      "scenario": [
+        "S2"
+      ],
+      "layers": [
+        "L2",
+        "L1"
+      ],
+      "engine": "SGLang disagg prefill：把 process_batch_result_disagg_prefill() 里对 draft_input.hidden_states / dsa_topk_indices 的阻塞 .to('cpu', non_blocking=False) 改为 pinned 异步 D2H，并让 StateType.DSA / MINIMAX_INDEX_K / MAMBA 走既有 _DeviceRows + indices_event 异步拷贝路径，替代同步 .cpu().numpy()；消除对 forward_stream 的 stall",
+      "gain": "H200 6-leg ABBA 微基准（prefill 后处理 + _send_kv 在 forward_stream 下的 CPU stall）：draft D2H + StateType.DSA 同步开销 4.1×–7.3× faster（调度线程）。真实 1P(TP4)+1D(TP4) Mooncake RDMA E2E，GLM-5.3-Flash(306B) NEXTN MTP + DSA + KDA/Mamba，8×H200 4-leg ABBA：long(~2761 tok, conc=8) 吞吐 7.52→7.66 req/s(+1.9%)、TTFT p50 733.0→701.6ms(-4.3%)、p_lat p50 914.7→877.0ms(-4.1%)；med(~1139 tok, conc=16) 吞吐 17.34→17.62 req/s(+1.6%)、p_lat mean 844.1→828.9ms(-1.8%)；parity_c1 4/4 greedy SHA-256 一致、MTP accept len 2.66–2.91。H200 CUDA 59/59 PASS。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "收益来自每 batch 省 2–4ms 同步开销；prefill forward ~200–250ms 的 306B TP4 模型只兑现 ~1.6–2% E2E，短 forward / 高 batch-rate 场景按比例收益更大",
+        "consist": "异步 D2H 需 pinned + event 正确同步，parity_c1 4/4 greedy SHA-256 完全一致；lost-ack 等异常路径靠 _DeviceRows 路径兜底",
+        "block": "目标即消除 prefill 后处理与 _send_kv 的同步阻塞，把 KV/状态交接挪出关键路径；不占 decode 计算步",
+        "engine_change": "改 SGLang disagg prefill 的 draft 结果处理与 _DeviceRows 交接路径；非 draft、未合入",
+        "active": "created 2026-12-03T02:57:39Z，非 draft，H200 6-leg ABBA + 8×H200 真实 1P1D Mooncake RDMA E2E + 59/59 PASS"
+      },
+      "url": "https://github.com/sgl-project/sglang/pull/54891",
+      "status": "已验证",
+      "flag": "新增"
+    },
+    {
+      "id": "N80",
+      "line": "nvidia",
+      "name": "vLLM NIXL Push 复用 decoder 已预取的 KV blocks",
+      "scenario": [
+        "S2"
+      ],
+      "layers": [
+        "L4",
+        "L1"
+      ],
+      "engine": "vLLM KV Connector NIXL Push：producer 在 push 时复用 decoder 端已通过 Mooncake 预取到位的 attention blocks（StagedPrefix），跳过这些层的重复传输；失败/pending GET 回落到全量传输，保证正确性",
+      "gain": "2×H100 80GB，Qwen 27B BF16，每 worker 一角色，eager，NIXL 1.5.0 + UCX TCP：恢复两个 attention blocks 每次 push 省 104 MiB（644,677,632→535,625,728 bytes；再提交两个 blocks 可降到 426,573,824 bytes）。14 个 serving case 输出 token ID 全一致（含首个 ack 丢失场景）；NIXL Push 单测 102 passed/2 warnings。作者明示 End-to-end latency 未测。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "只对 decoder 已预取到位的 attention blocks 有效；GET 失败/仍 pending 时回落全量传输（644,677,632 bytes），并不总是省流量",
+        "consist": "首 ack 丢失场景 producer 仍按 535,625,728 bytes 正确恢复，14 个 serving case 24 个 token ID 全一致；靠 staged prefix 状态机保证",
+        "block": "省的是 producer→consumer 的 KV 传输量，不占 decode 计算步；PD 分离链路",
+        "engine_change": "改 NIXL KV Connector 的 push/prefix_restore 路径；非 draft、未合入",
+        "active": "created 2026-12-03T11:26:57Z，非 draft，2×H100 serving + 传输量字节实测 + 102 passed；端到端延迟未测"
+      },
+      "url": "https://github.com/vllm-project/vllm/pull/71573",
+      "status": "在读",
+      "flag": "新增"
+    },
+    {
+      "id": "N81",
+      "line": "nvidia",
+      "name": "SGLang HiCache buffer_only 超大 storage restore 分块流式化",
+      "scenario": [
+        "S1",
+        "S3"
+      ],
+      "layers": [
+        "L3",
+        "L2",
+        "L1"
+      ],
+      "engine": "SGLang hicache --hicache-host-memory-mode buffer_only：当单次 storage hit 超过 host bounce arena（如 GB10 UMA GPU 上 --hicache-size 4）时，原本 can_fit_prefetch_host_buffers 失败→declined_host_oversize→整条 L3 hit 降级为 GPU 全量重算；本 PR 用 _plan_stream_chunk_tokens 二分规划 KV-only 中间 chunk、_allocate_and_queue_stream_chunk 逐块 bounce，保留 FULL/SWA/Mamba 状态的跨 chunk 恢复",
+      "gain": "NVIDIA GB10（CUDA）bit-exact 验证：test_buffer_mode_streamed_restore.py Python UnifiedTreeCore 9/9 passed、Rust UnifiedTreeCore 9/9 passed；test_buffer_mode_sidecar.py 6/6 passed；test_unified_buffer_window_repair.py 1/1 passed；unified_radix_cache storage -k buffer_only 31/31 passed(2 skipped)。改动覆盖 FULL 多 chunk、device prefix + sibling overlap、FULL+SWA 窄尾 chunk tombstone 修复、FULL+MAMBA、load-back slot 延迟恢复、bounded device-capacity abort、mid-stream abort cleanup、storage shortfall。作者未给吞吐数字。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "只对 buffer_only 模式且单次 storage hit 超过 host bounce arena 的情形有意义；UMA/共享内存 GPU（如 GB10）host staging arena 很小才会触发",
+        "consist": "Python/Rust 两套 UnifiedTreeCore 各 9/9 bit-exact；chunk 边界的 SWA 窗口与 Mamba conv/SSM 状态用 tombstone 修复，跨 chunk 字节一致",
+        "block": "把一次性大块 L3→host→GPU 恢复拆成流式 chunk，避免整条 hit 降级重算；不占 decode 步",
+        "engine_change": "改 hicache storage restore 的 host buffer 规划，无新配置键（沿用 buffer_only 模式）；非 draft、未合入",
+        "active": "created 2026-12-03T02:14:56Z，非 draft，GB10 bit-exact 多组单测全过；无吞吐数字"
+      },
+      "url": "https://github.com/sgl-project/sglang/pull/54882",
+      "status": "在读",
+      "flag": "新增"
+    },
+    {
+      "id": "A63",
+      "line": "ascend",
+      "name": "vLLM-Ascend layerwise DSA prefill 直接从 Host-DDR 加载 Indexer KV",
+      "scenario": [
+        "S4",
+        "S2"
+      ],
+      "layers": [
+        "L2",
+        "L1"
+      ],
+      "engine": "vLLM-Ascend KV Pool：同步 MemCache layerwise AscendStoreConnector 下，稀疏注意力(SFA/DSA)的历史 Indexer K 与 scale cache 原走小包 host SDMA 逐层搬；本 PR 对映射到本地 Host-DDR UVA 的历史 block，用 32 核 ddr_indexer_load kernel 在专用 NPU stream 上按页直载到目标 HBM slot，并做跨层预取重叠；未映射 block(远端/SSD)透明回落原生 SDMA",
+      "gain": "Atlas A3 16-die，GLM-5.2 78L W8A8，DP4/TP4/EP16，use_layerwise=true、layerwise_num_shared_buffers=2、int8 KV/Indexer，1024 new tok/DP：256K+256 conc4(16) 首 token 5855.9→4985.3(1.17×)→1324.4ms(4.42×)、token/s 6454.5→5583.8→2036.0(3.17×)；512K+256 conc4(16) 首 token 11552.8→9696.0(1.19×)→1846.9ms(6.26×)、token/s 12820.6→10872.7→3118.9(4.11×)；512K+512 conc2(8) 首 token 3.89×、token/s 2.88×；256K+1024 conc1(4) 1.70×。三列分别为 baseline→+第23121项→+本PR。单测/Host-Sim：ddr_indexer_direct+selected_kv_prefill 38 passed、ascend_store 1399 passed。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "需历史 block 映射到本地 Host-DDR UVA；远端/SSD 命中回落 SDMA 无此收益；收益随 prompt 长度与并发上升（512K+256 达 6.26×，256K+1024 仅 1.70×）",
+        "consist": "共享 buffer 跨层别名时每次直载等前一个 consumer 与 pending layer save 完成后才复用 HBM slot，参与 #23121 的跨步 read-lease fence handoff；字节一致性经 38+1399 passed",
+        "block": "直载在专用 NPU stream 上做跨层预取重叠，不阻塞 decode 计算步；作用于 prefill 的 Indexer KV 加载",
+        "engine_change": "新增 32 核 ddr_indexer_load host kernel + 专用 stream；可与 #23121 组合或独立；非 draft、未合入",
+        "active": "created 2026-12-03T08:56:51Z，非 draft，A3 16-die GLM-5.2 E2E 完整延迟/吞吐表 + 38/1399 passed"
+      },
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/24468",
+      "status": "已验证",
+      "flag": "新增"
+    },
+    {
+      "id": "A64",
+      "line": "ascend",
+      "name": "vLLM-Ascend 削减 layerwise proxy 开销并支持多 worker",
+      "scenario": [
+        "S2"
+      ],
+      "layers": [
+        "L2",
+        "L4"
+      ],
+      "engine": "vLLM-Ascend PD 分离的 layerwise KV proxy：优化请求注册与转发热路径（快照别名、hostname 归一化、IPv4/IPv6 listener fallback、fractional-load cleanup）并支持多 worker 分担回调；处理 MooncakeConnectorV2 layerwise transfer 的 P/D 代理层，不含模型计算与真实 KV cache",
+      "gain": "CPU 单测：proxy tests 128 passed/1 skipped、SFA 98 passed。代理路径吞吐（64 请求/conc16，90% 共享内容，3 轮均值）：65,536 tok baseline 1 worker 9.52 → optimized 1 worker 28.53 → 4 workers 46.70 req/s；131,072 tok 4.82 → 15.92 → 28.53 req/s。131K 注册微基准 32.01→5.12ms。client→D body 交付延迟 65K 829.44→237.49→58.89ms、131K 1699.16→453.10→97.41ms。真实 NPU：16 die DS-V4-Flash w8a8 DP4/TP2 跑通 114 请求零失败；但全窗口模型吞吐 78,934/64,590/64,896 tok/s（baseline/opt1/opt4），作者明示此轮未证端到端模型吞吐提升、原因未查明。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "代理层吞吐提升显著（3–5×），但真实 NPU 端到端模型吞吐未提升甚至略降；作者明确说不同拓扑/缓存画像/测量窗，不能当作模型收益",
+        "consist": "36 组/1440 请求 + 48 组/1920 请求全过 P/D prompt SHA256、parent ID、callback 与响应完整性；Multi-worker hostname 归一化避免 localhost/127.0.0.1 不同名被折叠",
+        "block": "降的是 P/D proxy 的请求注册与转发开销，不占 decode 计算步；收益在调度/转发层",
+        "engine_change": "改 proxy 层并支持多 worker，无新配置键；非 draft、未合入；需要额外 worker 进程",
+        "active": "created 2026-12-03T08:00:09Z，非 draft，proxy A/B + A3 16-die 真实 PD 跑通；端到端模型吞吐未证收益"
+      },
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/24456",
       "status": "在读",
       "flag": "新增"
     }
