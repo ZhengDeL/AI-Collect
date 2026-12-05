@@ -1,5 +1,5 @@
 {
-  "date": "2026-12-05",
+  "date": "2026-12-06",
   "items": [
     {
       "line": "nvidia",
@@ -1172,6 +1172,42 @@
       "status": "已验证"
     },
     {
+      "line": "nvidia",
+      "family": "other",
+      "name": "vLLM · HY4 Flash DFly 启用 adaptive verification",
+      "mechanism": "DFly 原先拒绝 adaptive verification(AV) 选项、采样路径绕过共享接受率估计器、NVIDIA SWA metadata builder 要求均匀 decode 长度；本 PR 把 hidden correction 后的采样改走 sample_draft() 复用现有 acceptance estimator 与验证反馈，并放宽 SWA metadata 的均匀长度要求，使 DFly draft 可用 AV 按接受率动态决定验证 token 数",
+      "engine": "vLLM",
+      "versions": "vLLM main（PR #71287），tencent/Hy4-Flash -tp8 --enable-expert-parallel --max-model-len 300000，SPEED-Bench v1.1 throughput_2k（512 高熵+512 低熵 prompt，seed17），VLLM_ADAPTIVE_VERIFICATION_PROFILE_CONTEXT_LEN=2048",
+      "config": "vllm serve tencent/Hy4-Flash -tp 8 --enable-expert-parallel --port 8012 --max-model-len 300000 --speculative-config ...；bench --max-concurrency C、N=max(16,4C)、每点独立 warmup、两轮算术均值；AIME-2026 30题",
+      "gain": "output tok/s AV OFF→ON：c1 253.6→248.8(-1.9%)、c4 666.5→701.0(+5.2%)、c16 955.2→1325.2(+38.7%)、c32 1384.3→1684.9(+21.7%)、c64 1885.5→2111.5(+12.0%)、c128 2256.3→2724.4(+20.7%)、c256 2529.6→3144.3(+24.3%)；c256 每轮中位 TPOT 89.42→72.77ms(-18.6%)；AIME-2026 96.7%/93.3%",
+      "cost": "c1 略降 1.9%（低并发无收益）；需 set VLLM_ADAPTIVE_VERIFICATION_PROFILE_CONTEXT_LEN 且 profile 窗 2048 与部署匹配；增益高度依赖并发与 prompt 熵分布",
+      "pitfalls": {
+        "hit": "把 c16 +38.7% 当全并发通用倍数，或忽略 c1 负收益。",
+        "fix": "按并发逐档列；AV 增益来自动态验证长度，低并发/单流不明显甚至略降；标 SPEED-Bench 合成负载两轮均值。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/vllm-project/vllm/pull/71287",
+      "status": "可上生产"
+    },
+    {
+      "line": "nvidia",
+      "family": "draft",
+      "name": "vLLM · Qwen4-35B-A3B B200 MTP recipe 实测（accept len 2.23–2.27 / 1.34–1.41x）",
+      "mechanism": "给 Qwen4-35B-A3B FP8 recipe 补 B200 验证条目并补一行 B200 serving note；本条核心可复用数字是同一命令开/关 MTP 的对照——目标模型 MTP 草稿头的接受长度与输出吞吐增益",
+      "engine": "vLLM",
+      "versions": "vLLM 镜像 vllm/vllm-openai:qwen4，B200 SXM(180GB) driver 595.58.03，Qwen/Qwen4-35B-A3B-FP8 rev 4d35041f，Apptainer --nv 跑（无 Docker），PR #72007",
+      "config": "VLLM_USE_RUST_FRONTEND=1 vllm serve Qwen/Qwen4-35B-A3B-FP8 --enable-prefix-caching --max-model-len auto；SPEED-Bench v1.1 throughput_2k c1/c16/c64，GSM8K 5-shot 1319题 thinking off，pass-key 5/50/95% 深度",
+      "gain": "MTP acceptance length 2.23–2.27（逐位置 0.74/0.38/0.14），output throughput 为同命令无 MTP 的 1.34–1.41x；GSM8K 0.955；1,038,392-token prompt(99% 窗) pass-key 命中；max_model_len=auto 得 1,048,576，KV 16–17.5M tokens",
+      "cost": "共享主机上其他进程占 GPU 最多 2GB 且 CPU 忙，吞吐是下界；recipe 验证类改动本身不改代码路径；增益只对应 B200 FP8 这一配置",
+      "pitfalls": {
+        "hit": "把 1.34–1.41x 当所有卡/模型的通用 MTP 增益，或忽略吞吐下界与共享主机干扰。",
+        "fix": "注明 B200+FP8+该命令的实测对照、吞吐按下界看；这是 recipe 验证非新机制，MTP 本体增益来自草稿头接受率。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/vllm-project/vllm/pull/72007",
+      "status": "实验性"
+    },
+    {
       "line": "ascend",
       "family": "other",
       "name": "vllm-ascend · 通用配置与 16 token 硬上限",
@@ -1962,8 +1998,44 @@
       "evidence": "A",
       "url": "https://github.com/vllm-project/vllm-ascend/pull/24631",
       "status": "已验证"
+    },
+    {
+      "line": "ascend",
+      "family": "other",
+      "name": "vLLM-Ascend · HiSparse A3 UB 布局重构支持 MTP5/MTP7 + cold path 优化",
+      "mechanism": "hisparse_resolve_residency 原先保留完整 tagsBuffer/int32 hash values 导致 MTP5(hot>=16384)/MTP7 超出 A3 176KiB UB 预算报 UB_OOB；本 PR 重排 arch22 UB 布局（hashSize=22440、73% 最坏负载），Phase1 UnionTile 直接把 hash slot 存 stagingBase 免 Phase4 标量 Lookup，用 1-bit hitBitmap + Ping-Pong 流替代 Phase3 vecScan，O(1) 算 misses，同时优化 C8 compact 与 non-compact cold path",
+      "engine": "vLLM-Ascend",
+      "versions": "Ascend A3 (arch22/ascend910_93)，CANN 9.3.0.P257，vLLM v0.34.0 (main 65ada0c4)，base 89a6a8e09，int8 KV/HULL_DECODE_ONLY（PR #24657）",
+      "config": "单算子 shuffled LRU median of 50 torch.npu.Event；E2E 16×A3 GLM-5.3 W8A8C8 DP2xTP8+EP MTP3 device_buffer_size=10240 host_pool_gib=32；GPQA Diamond 198题 MTP5 device_buffer_size=16384",
+      "gain": "单算子：c8_mtp1_hot4096_bs1 1263.6→826.7µs(-34.6%/1.53x)、c8_mtp3_hot10240 1909.3→1611.2µs(-15.6%)、nc_mtp3 1645→1466.4µs(-10.9%)；MTP5/MTP7 由 UB_OOB 变为可跑(2318.2/2855.9µs)。E2E GLM-5.3 16K->256 c2 TPOT 29.39→19.45ms/tok(-33.8%/1.51x)、c8 32.54→24.29(-25.3%)、128K->256 c2 -12.1%；GPQA Diamond 90.40%(179/198) MTP5 acc 33.77%、0 错误 0 preemption",
+      "cost": "MTP3 高并发 c16 收益仅 -4.4%，128K->256 c8 仅 -2.9%；仅 A3 arch22 路径，A5 SIMT 未动；不改 API/CLI",
+      "pitfalls": {
+        "hit": "把单算子 1.53x 或 c2 的 1.51x TPOT 当全并发通用加速；或把 MTP5/MTP7「新支持」当成相对旧版的加速倍数。",
+        "fix": "按 case 列：c2 改善最大、c16 与长上下文高并发只有个位数%；MTP5/MTP7 原为 UB_OOB 属新支持，写 Newly supported 不写倍数。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/24657",
+      "status": "可上生产"
+    },
+    {
+      "line": "ascend",
+      "family": "other",
+      "name": "vLLM-Ascend · 短投机 query 保留 GDN native 2-D recurrent checkpoint",
+      "mechanism": "GDN 投机解码在接近 max_model_len 时把 current query length 与 previous accepted count 混用同一迭代索引而 clamp，导致状态错位；本 PR 保留完整 2-D strided checkpoint 表、真实 query 长度与前一步接受数均不 clamp，直接用当前 FLA recurrent GDN API 的 2-D state-index 契约，移除 _supports_native_2d_recurrent_indices 的 provider/manifest 探测与 legacy fallback",
+      "engine": "vLLM-Ascend",
+      "versions": "Ascend A3，flash-linear-attention-npu-a3==26.11.0.dev20261126+7b0b1b7，torch/torch_npu 2.10.0，Qwen3.6-35B FA3-quant + MTP K=3 FULL_DECODE_ONLY，PR head c5b18f31（PR #24605）",
+      "config": "max_model_len=135168、131072-token 公共前缀、19 并发请求分 4 批；microbench NPUGraph replay median of 7×100 replays；serving 512-token prompt/19 请求/128 输出/4 交错轮",
+      "gain": "正确性：原失败组合（18 个 4-token + 末尾 2-token）两条 route 各完成 152 成功请求；serving 中位输出吞吐 829.59 tok/s native vs 813.53 fallback（约 -1.94%）；recurrent 链 microbench native 2-D 与原 1-D 差 <1%，fallback 约翻倍单层开销；40 项独立参考校验全过",
+      "cost": "serving 吞吐差含 prefill/HTTP/调度且两 route 落在不同 NPU、文本与接受率不同，原文明确是 directional 非受控估计；依赖站点 QFA 扩展才能加载 FA3 权重；移除 legacy provider fallback",
+      "pitfalls": {
+        "hit": "把 829.59 vs 813.53 的 1.94% 当受控的后端性能回归结论，或当模型质量差异。",
+        "fix": "原文自述 workload-specific directional evidence；本 PR 定位是正确性修复，吞吐数字只作旁证、不写加速倍数。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/24605",
+      "status": "可上生产"
     }
   ],
   "version": "v1",
-  "generated_at": "2026-12-05T09:35:51+08:00"
+  "generated_at": "2026-12-06T05:52:21+08:00"
 }
