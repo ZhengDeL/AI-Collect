@@ -1,6 +1,6 @@
 {
   "version": "v1",
-  "generated_at": "2026-12-05T09:25:27+08:00",
+  "generated_at": "2026-12-06T05:52:21+08:00",
   "items": [
     {
       "id": "N1",
@@ -3752,6 +3752,132 @@
       },
       "url": "https://github.com/vllm-project/vllm-ascend/pull/23986",
       "status": "已验证",
+      "flag": "新增"
+    },
+    {
+      "id": "N86",
+      "line": "nvidia",
+      "name": "SGLang QSA SM90 稀疏 decode 走 FA3 paged attention 直读 KV pool",
+      "scenario": [
+        "S4",
+        "S1"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "engine": "SGLang QSA sparse attention：SM90 上 decode/target verify/draft extend/draft decode 原先把每条 selected K/V row（最多 2051）拷到 scratch 再跑 CuTe varlen kernel，拷贝比 attention 本身还贵；本 PR 用 Triton kernel qwen_sparse_fa3_page_table_triton 把选中逻辑位置经 req_to_token 映射到 KV slot、打包到 64 对齐行、无 host sync 可图捕获，然后调 flash_attn_with_kvcache(page_size=1) 直读 KV pool；仅 bf16 KV + sgl_fa3 可导入时启用，FP8/FP4、SM100/SM120、ROCm、NPU 保持原路径",
+      "gain": "H200 kernel 微基准（单层、真实 selection、图重放、L2 flush）：各调用 shape 48%–68% faster，verify@128 请求 838→264µs，接近 per-row HBM floor 253.9µs；端到端 1×H200 Qwen4-35B-A3B-FP8 TP1：decode step C=1→128 分别 -3.7%/-4.3%/-4.9%/-5.0%/-7.4%/-11.3%（无投机），MTP 下 -3.9%/-5.8%/-9.2%/-11.4%/-13.1%/-16.9%；TPOT p50@C=128 -9.6%（无投机）/-12.1%（MTP）；输出吞吐 6153→6737 tok/s（无投机）、5355→6008 tok/s（MTP）；图捕获后空闲显存 +1.0GB（无投机）/+5.0GB（MTP）。GSM8K 与 MTP accept length（2.43–2.50）持平；QSA 测试目录 546 passed + 新测 11 passed。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "只对 SM90（H200/H100）+ bf16 KV + sgl_fa3 可用时生效；FP8/FP4 KV、SM100/SM120、aarch64（无 sgl-fa3 wheel）、ROCm/NPU 走旧路径不受益",
+        "consist": "新测 11 passed 覆盖 fp32 参考（3–33000 上下文）、与 packed 路径逐字节一致、topk 2051/2055 page-table 压缩、图重放 eager 一致；旧路径在 draft-decode 场景 max error 0.69（context <300 token），本 PR 修复",
+        "block": "目标是消掉 decode 侧 KV 行拷贝到 scratch 的开销；不占 decode 计算步，反而降低每步耗时，Prefill TTFT 不变",
+        "engine_change": "新增 Triton page-table kernel 并在 SM90 分支接入 FA3；无新配置，非 draft、未合入；依赖 #55182/#55288",
+        "active": "created 2026-12-04T21:58:40Z，非 draft，H200 kernel 微基准 + 端到端 C=1..128 A/B + GSM8K 四次重复 + 546/11 passed"
+      },
+      "url": "https://github.com/sgl-project/sglang/pull/55443",
+      "status": "已验证",
+      "flag": "新增"
+    },
+    {
+      "id": "N87",
+      "line": "nvidia",
+      "name": "SGLang HiCache 支持 token-scaled FP4 KV cache 的 L2 host / L3 multi-buffer 卸载",
+      "scenario": [
+        "S1",
+        "S3"
+      ],
+      "layers": [
+        "L2",
+        "L3"
+      ],
+      "engine": "SGLang HiCache：新增 MHATokenToKVPoolFP4Host，把 per-token block scale 按页粒度镜像到 page_first / page_first_direct / layer_first 三种布局，kernel 与 direct 路径在搬运 KV payload 时同步搬运 scale，并向 L3 multi-buffer storage 提供 payload+scale 合并元数据；修正 _mha_buffer_info 对 FP4 物理打包维度（head_dim//2）的误报；get_mha_host_pool_cls 将 KVScaleLayout.TOKEN 路由到新 host pool",
+      "gain": "1×B300 Qwen4-35B-A3B-FP8、kv_cache_dtype=fp4_e4m3_block16、--enable-hierarchical-cache --hicache-size 512 --hicache-write-policy write_through：AgentX replay（c64，1200s，每臂单次、假设噪声 1.5%）E2E-norm p90 tok/s/user 23.1→39.6（+71.4%±1.5）、tokens/GPU-s 210,409→244,773（+16.3%±1.5），判定 FASTER；KL 门禁 PASS（文本 prefill mean 0.01810→0.01869、decode-TF 0.01491→0.01499），GSM8K 97.5→98.0；6 unit tests / 7 subtests passed。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "只对 token-scaled FP4 KV（nvfp4 / fp4_mx_block16 / fp4_e4m3_block16）且开启 HiCache 分层时有效；非对称 K/V head dimension 被拒；吞吐收益来自单次 AgentX replay，作者注明 1.5% 假设噪声、非多次重复",
+        "consist": "per-token scale 必须与 payload 同页搬运，L3 multi-buffer round-trip 由新增单测覆盖；KL 门禁与 GSM8K 与 baseline 持平略升",
+        "block": "L2/L3 卸载路径，scale 随 KV 一起搬，不占 decode 计算步",
+        "engine_change": "新增 FP4 host pool 类与物理几何修正，需 --enable-hierarchical-cache；非 draft、未合入",
+        "active": "created 2026-12-05T00:19:00Z，非 draft，B300 AgentX replay + KL 门禁 + GSM8K + 6 passed"
+      },
+      "url": "https://github.com/sgl-project/sglang/pull/55481",
+      "status": "在读",
+      "flag": "新增"
+    },
+    {
+      "id": "N88",
+      "line": "nvidia",
+      "name": "vLLM Rust frontend gRPC KV cache 快照（供 Dynamo KV router 无开销恢复）",
+      "scenario": [
+        "S3",
+        "S2"
+      ],
+      "layers": [
+        "L5",
+        "L1"
+      ],
+      "engine": "vLLM Rust frontend GetKvSnapshot：短锁下克隆 ledger 索引与 Arc block 引用，parents-first 流式发送合并的 BlockStored chunk（每 store 最多 1024 blocks / 65536 tokens，每响应 1MiB），每 rank 串行化、30s 总期限；遇 GPU AllBlocksCleared 或序列间隙标记 complete:false；对比 #57789 的 KV events 方案，消除了快照请求对引擎的前台开销",
+      "gain": "1×H100 80GB、Qwen2.5-0.5B、--block-size 16（397K blocks，~14K blocks/s）、每 5s 全量快照：吞吐 1.01×、p99 TTFT 1.03×、engine CPU 52.5s vs 关快照 52.8s（#57789 报告为 0.82× / 2.98× / 71.1s）；快照 150–153ms（23.2MB）。默认 --block-size 64（99K blocks）：吞吐/TTFT p99/TPOT p99 均 1.00×（#57789 为 0.92× / 2.1× / 1.6×）。端到端恢复：本地 RTX PRO 6000 重启 sidecar 重载 23 blocks（downtime-cached +896 hit tokens）；K8s 2×A100 SIGKILL sidecar 后重载 32 blocks（+320 hit tokens）；363/363 快照与 live event stream 一致、84/84 subscribe-then-snapshot 无 gap。cargo/pytest 594 passed/12 skipped。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "服务 KV 快照给集群 router 恢复用；未跑 multi-DP ranks、offloading tiers、>2048 token 长链切割；模型输出不变故无 model eval",
+        "consist": "序列间隙与 digest-mode 64bit 后缀碰撞时标 complete:false，停滞/中止流报 DEADLINE_EXCEEDED/INTERNAL 而非 OK；363/363 与 live stream 一致",
+        "block": "目标即零可测引擎开销（吞吐 1.01×、p99 TTFT 1.03×），快照在 blocking thread 上流式发送，引擎前台不受影响",
+        "engine_change": "新增 GetKvSnapshot gRPC 方法与 ledger 改造（源自 ai-dynamo/dynamo#19429 Apache-2.0），需 vllm-rs serve；非 draft、未合入",
+        "active": "created 2026-12-05T01:43:40Z，非 draft，H100 全量快照 A/B + Dynamo router 本地/K8s 恢复 + 363/363 正确性"
+      },
+      "url": "https://github.com/vllm-project/vllm/pull/72015",
+      "status": "已验证",
+      "flag": "新增"
+    },
+    {
+      "id": "A66",
+      "line": "ascend",
+      "name": "vLLM-Ascend A3 HiSparse resolver UB 布局重设：MTP5/MTP7 可运行 + 冷路径优化",
+      "scenario": [
+        "S4"
+      ],
+      "layers": [
+        "L2",
+        "L1"
+      ],
+      "engine": "vLLM-Ascend HiSparse（arch22 / 910_93 A3）：hisparse_resolve_residency 原在 UB 常驻全量 tagsBuffer + int32 hash/order，index_topk=2048 下 MTP5/MTP7 超 176KiB UB 预算启动即 UB_OOB；本 PR 统一 32B 对齐布局常量（host/device byte-exact）、移除常驻 tagsBuffer、hash/order 收窄为 int16 slot ID、消除 Phase4 标量 Lookup（O(1) 索引）、C8 compact EmitHandoff 快路径、预载 hot_block_table 到 UB、1-bit hitBitmap 流式化；backport of #24657 到 releases/v0.34.0",
+      "gain": "Ascend A3（CANN 9.3.0.P257，vLLM v0.34.0）：单算子中位 50 次，10.9%–34.6% 提速（1.12×–1.53×），C8 mtp1 hot4096 bs1 1263.6→826.7µs(-34.6%)，MTP5/MTP7 从 UB_OOB 变为可运行（2318.2/2855.9µs）。端到端 16×A3 GLM-5.3 W8A8C8 TPOT：16K→256 c=2（bs=1/DP）29.39→19.45 ms/tok（-33.8%，1.51×），c=8 -25.3%，128K→256 c=2 -12.1%；GPQA Diamond 198 题 90.40%(179/198) 与 baseline bit 一致、99.49% hot-buffer 命中率、3.40TB H2D，0 运行时错误/0 抢占；21 passed / 5 skipped(A5-only)。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "只对 A3（arch22, ascend910_93）HiSparse 路径，A5 SIMT 路径未改；收益随并发衰减（16K c=16 仅 -4.4%，128K c=8 仅 -2.9%），大并发下不显著",
+        "consist": "GPQA Diamond bit 一致 90.40%(179/198)、16K/128K needle 24/24 与 159/159 全过；hot=1..32768 全量静态 UB 预算断言 PASS",
+        "block": "稀疏 KV 索引解析在 UB 内完成，降低冷路径 HBM 随机读与 decode 步 TPOT；不额外占 decode 计算步",
+        "engine_change": "内部 A3 自定义算子 UB 布局与 kernel 优化，无 API/CLI 变化；v0.34.0 backport，非 draft、未合入",
+        "active": "created 2026-12-05T14:04:01Z（v0.34.0 backport，源 #24657），非 draft，A3 硬件单算子 A/B + 16×A3 端到端 TPOT + GPQA bit 一致"
+      },
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/24725",
+      "status": "已验证",
+      "flag": "新增"
+    },
+    {
+      "id": "A67",
+      "line": "ascend",
+      "name": "vLLM-Ascend 把 layerwise KV save 等待推迟到 buffer 复用栅栏",
+      "scenario": [
+        "S1"
+      ],
+      "layers": [
+        "L2"
+      ],
+      "engine": "vLLM-Ascend KV Pool（承接 #23986）：把已提交的 layerwise save 跟踪到下一次 KV buffer 复用栅栏再排空，Mooncake block-key layerwise offload 仍在 forward 尾部 hook 排空，Save/Load/Drain 用同一 PP-local layer count；MemCache read lease 提前到首次 key-info 查询之前，首查 resident keys、拿到 lease 后为 SSD rewarm 变可读的 key 刷新地址，公共查询不完整时保留 private-snapshot 回落；部署可移除 VLLM_ASCEND_LW_DEFER_LAST_SAVE",
+      "gain": "未查到端到端吞吐/TTFT 数字（PR 的 Performance impact 项未勾选，作者明示 NPU validation is CI testing only）。本地证据：pinned vLLM 65ada0c40e18 下 Ascend Store CPU UT、MLA/Indexer、PP layer-count、AscendStore lifecycle 合计 1531 passed / 12 skipped，format/lint/git diff --check 通过，C8 sleep/wake 用例 collect-only 确认。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "属 save 时序/栅栏重排优化，正确性依赖 'save 在 buffer 复用前完成'，需 NPU 端到端实测才能判定实际收益；本轮只有 CPU 单测",
+        "consist": "首查 resident key 后在拿 lease 后刷新地址，避免 SSD rewarm 新可读 key 的地址陈旧；公共查询不完整回落 private snapshot",
+        "block": "把 save 等待从关键路径挪到 buffer 复用栅栏，理论上减少 forward 尾部阻塞；本轮未给端到端实测",
+        "engine_change": "改 layerwise save 排空时点与 MemCache lease 获取顺序，去除一个环境变量；非 draft、未合入",
+        "active": "created 2026-12-05T14:04:01Z，非 draft，1531 passed / 12 skipped，NPU 验证仅 CI，无端到端数字"
+      },
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/24768",
+      "status": "在读",
       "flag": "新增"
     }
   ]
