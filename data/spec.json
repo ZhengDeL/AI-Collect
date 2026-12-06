@@ -1,5 +1,5 @@
 {
-  "date": "2026-12-06",
+  "date": "2026-12-07",
   "items": [
     {
       "line": "nvidia",
@@ -1208,6 +1208,60 @@
       "status": "实验性"
     },
     {
+      "line": "nvidia",
+      "family": "draft",
+      "name": "TensorRT-LLM · DSpark MLA drafter 投影可选 FP8 权重拷贝",
+      "mechanism": "开关打开后 drafter 的 MLA 投影走 draft_gemm 的 FP8 拷贝（E4M3 码 + 每 128x128 block 一个 power-of-two scale，Fp8PackedRows），BF16 权重先转成打包 FP8 再做 GEMM；目标模型 logits 不变、草稿 token 仅在被目标接受时保留，故只影响草稿路径数值。默认关闭 opt-in。",
+      "engine": "TensorRT-LLM",
+      "versions": "GB300，Kimi K3.1 Pro，PD 分离：TEP8 context + 8×GPU Helix decode（TP1×CP8，MoE split 4×2），原 MXFP4 checkpoint 用 TLLM_K31_LOAD_QUANTIZE=kda+mla 加载，DSpark drafter（PR #23431）",
+      "config": "draft_gemm FP8 copy 开关 on/off 对照；latency 表在 1/2/4/8 并发请求下测；GSM8K 1319 题 16/4/1 并发，DSpark acceptance length 统计 22000–36000 step/cell",
+      "gain": "latency 1 req 8.359→8.284ms(-0.90%)、2 req -0.66%、4 req -0.49%（8 req 的 -0.70% 落在同配置启动抖动内不算）；GSM8K 16 并发 97.50%→97.19%、4 并发 97.80%→97.42%、1 并发 97.57%→97.50%（1 标准误 0.44 分内）；DSpark accept len GSM8K 3.949→3.949/3.948/3.944，coding prompts 2.42→2.47；block decode 与 BF16 相差 5.2% 相对误差",
+      "cost": "每 decode GPU 增加约 0.44 GiB 权重拷贝；warm-up 因多调 6 种权重形状 FP8 GEMM，decode server 健康就绪从 900s 延到 1231s（+5.5 分钟）；草稿数值非 bit-exact（6% 转换误差内），8 并发收益不显著",
+      "pitfalls": {
+        "hit": "把 -0.90% 当全并发通用收益，或把 GSM8K 97.50→97.19 的下滑当统计显著。",
+        "fix": "原文明确只有 1–4 请求行是 measured gain、8 请求落在启动抖动内；GSM8K 差在 1 标准误 0.44 分内，accept len 基本不变。opt-in 开关，默认关。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/NVIDIA/TensorRT-LLM/pull/23431",
+      "status": "实验性"
+    },
+    {
+      "line": "nvidia",
+      "family": "other",
+      "name": "SGLang · DSpark MiniMax RoPE head-count 在 TP>1 下修复",
+      "mechanism": "DSparkMiniMaxAttention.apply_k_rope 原本构造 1-head dummy_q 跳过全 Q 计算，rotary kernel 要求 num_q_heads % num_kv_heads == 0，1-head dummy_q 在 TP>1 下触发 RuntimeError；改为用 k.new_empty(k.shape) 造与 K 同形的 dummy_q，使 num_q_heads==num_kv_heads。后端与量化无关，1-head dummy_q 源自 #45925（MiniMax-M3.1-Flash），main 上仍在。",
+      "engine": "SGLang",
+      "versions": "SGLang main（PR #53025），MiniMax-M3.1-Flash + DSpark drafter，TP>1；修复前报 RuntimeError: Expected num_heads % num_kv_heads == 0 to be true, but got false",
+      "config": "full GSM8K 1319 题同 harness 双 arm；GSM8K-style prompts（约 263 输入 token、最多 256 输出），并发 1→64 扫 throughput 与 p50 latency；--disable-cuda-graph 下 DSpark 单请求约 18 tok/s",
+      "gain": "full GSM8K DSpark 91.5% vs non-spec 91.4%（truncation 1.1% vs 0.6%，投机无损）；DSpark output throughput 相对 non-spec 1.7–4.2x（并发 64→1），答案准确率扫程内一致 85–91%",
+      "cost": "修的是构建期 head-count 断言，非加速 kernel；1.7–4.2x 是 DSpark 整体对 non-spec 的加速、非本 PR 单独贡献；依赖 CUDA graph 路径（禁 graph 时 DSpark 单请求约 18 tok/s）",
+      "pitfalls": {
+        "hit": "把 1.7–4.2x 当成这个 head-count 修复带来的加速。",
+        "fix": "这是修 bug 后 DSpark 能正常起、相对 non-spec 的整体加速，原文 checkbox 写明；PR 本身只保证 TP>1 不再抛 RuntimeError、投机无损（GSM8K 91.5 vs 91.4）。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/sgl-project/sglang/pull/53025",
+      "status": "可上生产"
+    },
+    {
+      "line": "nvidia",
+      "family": "other",
+      "name": "SGLang · SM120 target verify 用 8 列 value tile（GDN）",
+      "mechanism": "SM120（RTX PRO 6000 Blackwell）dense target verify（KDA 排除，K=V=128，1–16 token）原用 BV=32 value tile，本 PR 改 BV=8；BV=4 更快但与 BV=32 非 bit-identical 故不取。作用在 fused_sigmoid_gating_recurrent 的线性 attention target verify 路径。",
+      "engine": "SGLang",
+      "versions": "1×RTX PRO 6000 Blackwell（SM120），RadixArk/Qwen4-35B-A3B-NVFP4 + 64K speculative-token-map，bench_serving 单请求，SGLang PR #55370（栈中第 1/9）",
+      "config": "每点两次（第二次逆序）不同 GPU 取均值；step time = mean TPOT × accept length（去掉接受长度差异）；DFlash / NEXTN 3-1-4 两种 verify，LongBench-v2 8K/120K 与 ShareGPT；kernel microbenchmark CUDA graph 40 层不同权重从 DRAM 流式读",
+      "gain": "kernel microbenchmark 4–8 token verify 比 BV=32 快 24%；整栈 step speedup 本 PR +1.4%（DFlash 8K）/+1.1%（DFlash 120K）/+0.6%（NEXTN 8K）/+0.3%（NEXTN 120K），九 PR 栈合计 +23.7%/+22.3%/+22.8%/+22.2%；DFlash LongBench 8K 277.6→275.5 tok/s（step 10.89→10.74ms）",
+      "cost": "单 PR 端到端收益很小（+0.3~1.4%），主要价值在整栈；绑 SM120 RTX PRO 6000 新卡与 NVFP4 权重；BV=4 不能保 bit-exact 故未采用；PR Test(Base) :x:（栈内其他 PR 依赖）",
+      "pitfalls": {
+        "hit": "把 kernel +24% 或九栈 +22% 当本 PR 单独加速。",
+        "fix": "kernel +24% 是 4–8 token microbenchmark；本 PR 单 PR step speedup 仅 +0.3~1.4%，+22% 是九个 PR 整栈合计，须分开写。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/sgl-project/sglang/pull/55370",
+      "status": "实验性"
+    },
+    {
       "line": "ascend",
       "family": "other",
       "name": "vllm-ascend · 通用配置与 16 token 硬上限",
@@ -2034,8 +2088,44 @@
       "evidence": "B",
       "url": "https://github.com/vllm-project/vllm-ascend/pull/24605",
       "status": "可上生产"
+    },
+    {
+      "line": "ascend",
+      "family": "other",
+      "name": "vLLM-Ascend · FULL replay 跨 drafter 共享 prepared draft request count（崩溃修复）",
+      "mechanism": "FULL decode replay 时元数据/FIA builder 用的 prepared request count 与 graph capture 时的 row count 不一致（10 dummy rows vs 8-row graph），空闲 DP rank 有请求结束、其他 rank 仍在 decode 时触发越界，EngineCore 失败、worker 退出、ApiServer 死亡，整实例挂掉。本 PR 把该 count 用 DFlash/DSpark 已有的 draft_metadata_request_count() 上下文在整个 FULL decode replay 期间发布，并抽成共享模块 draft_metadata.py（保留原 dflash/speculator.py 导入）。",
+      "engine": "vLLM-Ascend",
+      "versions": "vLLM-Ascend main（PR #23968），A3 节点，D tp4dp2 / MTP=3 / MRV2 / enable_fused_mc2=2，FULL_DECODE_ONLY；#24770 是其 v0.34.0 backport",
+      "config": "A3 失败部署同拓扑同 flag E2E（每轮约 7 分钟加载）；最小复现 2 设备 Qwen3.5-35B-A3B-w8a8-mtp、tp1 dp2、多端口外部 LB 仅一个 rank 有流量、8 请求×240s；pytest tests/ut/worker/v2 tests/ut/spec_decode tests/ut/_310p/spec_decode -q（CANN 容器 python3.12）",
+      "gain": "正确性/稳定性修复：修复前空闲 DP rank 触发整实例崩溃（服务数小时后复现），修复后 FULL replay 不越界；1151 passed / 5 skipped；预补丁模块上回归测试失败、本 PR 通过",
+      "cost": "只发布一个整数、无 shape/kernel 变更，性能开销可忽略；无吞吐加速数字；需 A3 tp4dp2 + MTP + MRV2 拓扑才复现该 bug",
+      "pitfalls": {
+        "hit": "把该修复说成吞吐加速，或用 1151 passed 当性能收益。",
+        "fix": "原文 Performance 项写「one integer published, no shape or kernel change」，这是稳定性修复；gain 只记崩溃消除与测试通过，吞吐未测写未查到。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/23968",
+      "status": "可上生产"
+    },
+    {
+      "line": "ascend",
+      "family": "other",
+      "name": "vLLM-Ascend · A5 未量化 MTP 专家保留 MoE 通信 fallback",
+      "mechanism": "A5 Model Runner V2 构建 forward context 时按各专家层加载的量化类型与 DP rank 最大 token 数选择 MTP draft MoE 通信；混合 draft 中 MegaMoE-compressed 与 BF16 专家并存时，BF16 专家被错误纳入 MegaMoE 路径。本 PR 让 BF16 MTP 专家走普通 MoE 通信、只有合格 MXFP8 专家用 MegaMoE，使混合量化 MTP draft 可跑。",
+      "engine": "vLLM-Ascend",
+      "versions": "vLLM-Ascend A5（950），Model Runner V2，BF16 与 MXFP8 混合量化 MTP draft；PR #24365（main），#24772 是 v0.34 backport；CANN r220 两种环境（image vLLM / pinned upstream vLLM）",
+      "config": "TP=1 EP=8 PCP=1 top-k=4，draft prefill query length 4，512 token 与 1024 token 两个长度；MXFP8 FUSED_MC2 与 BF16 MC2 混跑一个 FULL graph；CPU focused suite 876 测试",
+      "gain": "正确性/兼容性：876 passed / 12 skips（两种 r220 环境各一遍）；512 token 时 MXFP8 FUSED_MC2 + BF16 MC2 在单个 FULL graph 内两次成功 replay，1024 token 时 MXFP8 kernel 与 BF16 eager AllToAll 混跑通过；A5 上 BF16 与混合量化 MTP draft 可作投机解码",
+      "cost": "无吞吐加速数字；只修 MoE 通信选择，不引入新 kernel；CPU 单测通过不代表整网 E2E 收益，A5 全量 serving 数字未给",
+      "pitfalls": {
+        "hit": "把 876 passed / graph replay 成功当吞吐收益，或把 A5 结论套到 A2/A3。",
+        "fix": "这是通信路径修复、正确性验证，吞吐未测写未查到；明确 A5/950 + Model Runner V2 场景，A2/A3 未纳入该 PR。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/24365",
+      "status": "实验性"
     }
   ],
   "version": "v1",
-  "generated_at": "2026-12-06T05:52:21+08:00"
+  "generated_at": "2026-12-07T05:23:58+08:00"
 }
