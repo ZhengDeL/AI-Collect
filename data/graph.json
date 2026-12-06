@@ -1,9 +1,9 @@
 {
  "schema_version": "1.0",
- "generated_at": "2026-12-04T09:30:12+08:00",
+ "generated_at": "2026-12-06T09:20:33+08:00",
  "counts": {
-  "nodes": 283,
-  "edges": 304
+  "nodes": 287,
+  "edges": 308
  },
  "views": [
   {
@@ -14693,6 +14693,232 @@
    "updated_by": "案例"
   },
   {
+   "id": "case/20261206-01",
+   "type": "case",
+   "name": "A2 910B4 上 qwen4_exp 用 TP1…",
+   "one_line": "大模型与 MoE（TP1 布局）：QSA cache 被要求是 [pages,page_size,1,width]，TP8/TP2 正常",
+   "why": "A2 910B4 上 qwen4_exp 用 TP1 布局起不来：QSA cache 被要求是 [pages,page_size,1,width]，TP8/TP2 正常",
+   "principle": "未查到",
+   "stack": [
+    "ascend"
+   ],
+   "domains": [
+    "parallel"
+   ],
+   "engines": [
+    "vllm-ascend"
+   ],
+   "hardware_scope": [
+    "A2 / 910B / 910B4"
+   ],
+   "gain": [
+    {
+     "metric": "精度",
+     "value": "TP8×DP1 的 78 请求 agent-trajectory 回放 0 失败；TP2×DP4、TP2×DP1 正常；TP1×DP1 与 TP1×DP8 起服即崩",
+     "source": "https://github.com/vllm-project/vllm-ascend/issues/24749",
+     "evidence": "B"
+    },
+    {
+     "metric": "显存/内存",
+     "value": "未给（TP8 下权重 8.7 GiB/device 为原文口径）",
+     "source": "https://github.com/vllm-project/vllm-ascend/issues/24749",
+     "evidence": "B"
+    }
+   ],
+   "pitfalls": [
+    {
+     "hit": "ValueError: QSA cache must be [pages, page_size, 1, width]（vllm_ascend/models/qwen4_exp/qsa.py:300 qsa_store_cache_rows；在 capture_model warmup 的 layer._run_qsa → do_kv_cache_update → _store_qsa_cache_rows 触发）",
+     "fix": "根因：AscendQSABackend 置 uses_qsa_page_major_kv_view=True，customize_spec() 假定 TP 分片后的 page-major K/V view；TP1 时 cache 的 rank/shape 不同，qsa_store_cache_rows 的 `cache.ndim != 4 or cache.shape[2] != 1` 断言直接抛。TP2 时 2 个 KV head 各分 1 个，形状恰好对上　修法：原文未给 patch；workaround 用 TP8×DP1 或 TP2×DPN。修法方向：让 qsa_store_cache_rows/页主缓存 view 支持 TP1（不切分）布局，或在 AscendQSABackend 里把 cache 归一成 4-D 页主形状"
+    }
+   ],
+   "maturity": "experimental",
+   "urls": [
+    "https://github.com/vllm-project/vllm-ascend/issues/24749"
+   ],
+   "evidence": "B",
+   "status": "candidate",
+   "tags": [
+    "实战案例",
+    "昇腾"
+   ],
+   "changelog": [
+    {
+     "date": "",
+     "change": "收录自案例库"
+    }
+   ],
+   "updated_at": "2026-11-22",
+   "updated_by": "案例"
+  },
+  {
+   "id": "case/20261206-02",
+   "type": "case",
+   "name": "910B 上 W8A8 MLA 模型 int8 KV…",
+   "one_line": "大模型与 MoE（int8 KV + prefix caching）：全前缀命中一律 HTTP 500，NotImplementedError「kv cache int8 are not implemented for PrefillCac",
+   "why": "910B 上 W8A8 MLA 模型 int8 KV 开前缀缓存：全前缀命中一律 HTTP 500，NotImplementedError「kv cache int8 are not implemented for PrefillCacheHit」",
+   "principle": "未查到",
+   "stack": [
+    "ascend"
+   ],
+   "domains": [
+    "parallel"
+   ],
+   "engines": [
+    "vllm-ascend"
+   ],
+   "hardware_scope": [
+    "A2 / 910B（原文写 Ascend 910B）"
+   ],
+   "gain": [
+    {
+     "metric": "精度",
+     "value": "开前缀缓存：默认 V1 调度器 0/40 全 500；AscendScheduler 0/40 全 500；关前缀缓存：40/40 正确；外部路由绕过 raise 的 workaround：7/40 正确（并发下 hit+fresh 混合 batch 的 attention metadata 处理错）",
+     "source": "https://github.com/vllm-project/vllm-ascend/issues/24775",
+     "evidence": "B"
+    }
+   ],
+   "pitfalls": [
+    {
+     "hit": "HTTP 500：NotImplementedError: kv cache int8 are not implemented for PrefillCacheHit（vllm_ascend/quantization/w8a8.py:440）",
+     "fix": "根因：0.11.0 的 worker（worker/model_runner_v1.py:1633）会产出 AscendAttentionState.PrefillCacheHit，但 attention/mla_v1.py 与 quantization/w8a8.py 都没处理该状态；main 上的修复 commit f286265（#1498，2025-06-30）未进 v0.11.x　修法：原文给了三条：①在 w8a8.py/mla_v1 补 PrefillCacheHit 分支；②把 #1498 回合到 v0.11.x；③若有意不支持，就在启动时 fail fast，而不是每请求 500。临时 workaround：--no-enable-prefix-caching（40/40 正确）"
+    },
+    {
+     "hit": "外部路由绕过 raise 后，并发下答案错（7/40）",
+     "fix": "根因：合并 hit+fresh batch 的 attention metadata 处理不对　修法：不要用 ad-hoc 绕过；走上游 #1498 的实现"
+    }
+   ],
+   "maturity": "experimental",
+   "urls": [
+    "https://github.com/vllm-project/vllm-ascend/issues/24775"
+   ],
+   "evidence": "B",
+   "status": "candidate",
+   "tags": [
+    "实战案例",
+    "昇腾"
+   ],
+   "changelog": [
+    {
+     "date": "",
+     "change": "收录自案例库"
+    }
+   ],
+   "updated_at": "2026-11-22",
+   "updated_by": "案例"
+  },
+  {
+   "id": "case/20261206-03",
+   "type": "case",
+   "name": "A2 上 DS-V4.1-Flash 开 kv-ca…",
+   "one_line": "大模型与 MoE（int8 KV 与 DSA 路径）：warmup 阶段 aclnnSparseFlashMla 拒收 INT8 K/V（EZ0020）",
+   "why": "A2 上 DS-V4.1-Flash 开 kv-cache-dtype int8：warmup 阶段 aclnnSparseFlashMla 拒收 INT8 K/V（EZ0020）",
+   "principle": "未查到",
+   "stack": [
+    "ascend"
+   ],
+   "domains": [
+    "parallel"
+   ],
+   "engines": [
+    "vllm-ascend"
+   ],
+   "hardware_scope": [
+    "A2 / 910B / 910B4-1（Atlas 300I A2）"
+   ],
+   "gain": [
+    {
+     "metric": "精度",
+     "value": "未给（warmup 崩）",
+     "source": "https://github.com/vllm-project/vllm-ascend/issues/24712",
+     "evidence": "B"
+    }
+   ],
+   "pitfalls": [
+    {
+     "hit": "RuntimeError: call aclnnSparseFlashMla failed, detail: Invalid_Argument_Tensor_Dtype(EZ0020): Parameter ori_kv of SparseFlashMla has incorrect dtype DT_INT8. Reason: The dtype of ori_kv only supports DT_FLOAT16, DT_BFLOAT16.",
+     "fix": "根因：C8 标志把 cache dtype/布局全局改成 int8；sfa_v1.py（V4 路径）有按 dtype 的量化派发（device_op.py:544 → npu_kv_quant_sparse_flash_attention_vllm），但 DSV4.1-Flash 走 dsa_v41.py → dsa_v1.py，NoPE/draft 层仍调 sparse_mla() → aclnnSparseFlashMla，该算子只收 fp16/bf16　修法：原文未给 patch；workaround 不开 --kv-cache-dtype int8。修法方向：V4.1 DSA 路径补量化派发，或在配置校验阶段直接拒绝 deepseek_v41 + int8/fp8 cache"
+    }
+   ],
+   "maturity": "experimental",
+   "urls": [
+    "https://github.com/vllm-project/vllm-ascend/issues/24712"
+   ],
+   "evidence": "B",
+   "status": "candidate",
+   "tags": [
+    "实战案例",
+    "昇腾"
+   ],
+   "changelog": [
+    {
+     "date": "",
+     "change": "收录自案例库"
+    }
+   ],
+   "updated_at": "2026-11-22",
+   "updated_by": "案例"
+  },
+  {
+   "id": "case/20261206-04",
+   "type": "case",
+   "name": "A2 上 DS-V4.1-Flash 强开 Turb…",
+   "one_line": "量化流程（TurboQuant KV）：三道门槛依次卡住（model_type 精确匹配、ScatterNdUpdateSk 不收 uint8、SparseFlashMla 不收 uint8）",
+   "why": "A2 上 DS-V4.1-Flash 强开 TurboQuant 4bit KV：三道门槛依次卡住（model_type 精确匹配、ScatterNdUpdateSk 不收 uint8、SparseFlashMla 不收 uint8）",
+   "principle": "未查到",
+   "stack": [
+    "ascend"
+   ],
+   "domains": [
+    "quantization"
+   ],
+   "engines": [
+    "vllm-ascend"
+   ],
+   "hardware_scope": [
+    "A2 / 910B / 910B4-1（Atlas 300I A2）"
+   ],
+   "gain": [
+    {
+     "metric": "精度",
+     "value": "未给（三处依次阻断）",
+     "source": "https://github.com/vllm-project/vllm-ascend/issues/24713",
+     "evidence": "B"
+    }
+   ],
+   "pitfalls": [
+    {
+     "hit": "TurboQuant 配置校验失败：model_type 必须精确等于 deepseek_v4",
+     "fix": "根因：turboquant/config.py:63 用 == 比较，deepseek_v41 被拒，尽管架构前置条件（head_dim 512、rope 64、index_topk 512、V2 runner）全满足　修法：原文说改为前缀匹配即可通过（本地已用 overlay patch 修）"
+    },
+    {
+     "hit": "AclNN_Parameter_Error(EZ1001): Tensor varRef not implemented for DT_UINT8（dsa_v41.py:293 scatter_cache_sk → aclnnScatterNdUpdateSk）",
+     "fix": "根因：TQ4 packed cache 是 uint8，DSpark draft 的 SWA KV store 往里 scatter；算子支持列表里没有 uint8　修法：原文 workaround：用 int8 视图重解释（scatter 是字节级拷贝）；根治需给算子加 uint8 或内部转 int8 view"
+    },
+    {
+     "hit": "aclnnSparseFlashMla 收到 DT_UINT8 K/V（EZ0020，只收 bf16/fp16）",
+     "fix": "根因：TurboQuant 的量化派发（enable_sparse_sfa_turboquant → _turboquant_sfa → npu_kv_quant_sparse_flash_attention，quant_mode=3）只实现在 sfa_v1.py（V4 路径）；V4.1 的 dsa_v41.py/dsa_v1.py 完全没移植 store 侧量化、Hadamard query 旋转与量化感知 attention　修法：原文有 blocker 1/2 的 overlay patch，愿提 V4.1 TQ 移植 PR；短期建议保留 model_type gate 但给明确「deepseek_v41 暂不支持 TurboQuant」报错"
+    }
+   ],
+   "maturity": "experimental",
+   "urls": [
+    "https://github.com/vllm-project/vllm-ascend/issues/24713"
+   ],
+   "evidence": "B",
+   "status": "candidate",
+   "tags": [
+    "实战案例",
+    "昇腾"
+   ],
+   "changelog": [
+    {
+     "date": "",
+     "change": "收录自案例库"
+    }
+   ],
+   "updated_at": "2026-11-22",
+   "updated_by": "案例"
+  },
+  {
    "id": "engine/vllm",
    "name": "vLLM",
    "alias": [
@@ -18192,6 +18418,30 @@
    "to": "engine/vllm-ascend",
    "type": "runs_on",
    "note": "A3 上 DS-V4.1-Flash decode … 在 vLLM-Ascend 上实跑"
+  },
+  {
+   "from": "case/20261206-01",
+   "to": "engine/vllm-ascend",
+   "type": "runs_on",
+   "note": "A2 910B4 上 qwen4_exp 用 TP1… 在 vLLM-Ascend 上实跑"
+  },
+  {
+   "from": "case/20261206-02",
+   "to": "engine/vllm-ascend",
+   "type": "runs_on",
+   "note": "910B 上 W8A8 MLA 模型 int8 KV… 在 vLLM-Ascend 上实跑"
+  },
+  {
+   "from": "case/20261206-03",
+   "to": "engine/vllm-ascend",
+   "type": "runs_on",
+   "note": "A2 上 DS-V4.1-Flash 开 kv-ca… 在 vLLM-Ascend 上实跑"
+  },
+  {
+   "from": "case/20261206-04",
+   "to": "engine/vllm-ascend",
+   "type": "runs_on",
+   "note": "A2 上 DS-V4.1-Flash 强开 Turb… 在 vLLM-Ascend 上实跑"
   },
   {
    "from": "engine/vllm",
