@@ -1,6 +1,6 @@
 {
   "version": "v1",
-  "generated_at": "2026-12-06T05:52:21+08:00",
+  "generated_at": "2026-12-07T05:23:56+08:00",
   "items": [
     {
       "id": "N1",
@@ -3877,6 +3877,132 @@
         "active": "created 2026-12-05T14:04:01Z，非 draft，1531 passed / 12 skipped，NPU 验证仅 CI，无端到端数字"
       },
       "url": "https://github.com/vllm-project/vllm-ascend/pull/24768",
+      "status": "在读",
+      "flag": "新增"
+    },
+    {
+      "id": "N89",
+      "line": "nvidia",
+      "name": "SGLang HiCache 用 page-row kernel 加载 DeepSeek V4 页行，小池一次 launch",
+      "scenario": [
+        "S4",
+        "S1"
+      ],
+      "layers": [
+        "L3",
+        "L2",
+        "L1"
+      ],
+      "engine": "SGLang HiCache：DeepSeek V4 host pool 原用 transfer_kv_per_layer_mla（一个 warp 搬一整页行，256-token SWA 页 150KB，受延迟限制）；本 PR 改用 page_row_copy（一个 CTA 分散搬一行），并让 L2TransferEngine.submit_host_to_device 对小层（每层移动 ≤4MB）走 HostKVCache.load_to_device_layers_physical 一次 launch 载入全部层，大层仍逐层与 forward 重叠；保持每个 layer event 覆盖其行",
+      "gain": "GB300 散页 H2D：SWA 单页 150KB 316→8.8µs（page-row）/16µs（+CPU submit）；c1+indexer 64K token 1.7→0.45ms/0.22ms。DeepSeek-V4.1-Flash TP4 EP4、64K-token 前缀 40 会话循环：SWA 每层 copy ~380→~5µs、copy-stream 每 64K load-back busy ~19→~2.3ms、scheduler CPU 提交 p50 7.5→2.1ms；host-hit TTFT p50 在 c1 降 9–10ms、c8 降 19–22ms，4K c8 host-minus-device gap +45→+28ms。吞吐 32 并发 4K new token 26.22→26.56 req/s(+1.3%)；GSM8K main 97.5%→this head 98.0%；test_hicache 等 220 passed + HiCache unit 52 passed。作者注明仅 kernel 切换本身不移动 TTFT（copy 不在关键路径），收益来自释放 H2D stream 与小池一次 launch 省调度 CPU。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "只对 DeepSeek V4 系 HiCache host pool + 大页行（150KB SWA）有效；小层一次 launch 需每层 ≤4MB，大层保持逐层；kernel 切换单独不降 TTFT，需与小池合并 launch 才落地",
+        "consist": "host load-back 与 device hit 的 66K 前缀 greedy mean logprob gap 0.093 vs device repeat 0.101（模型本身非 bit 确定；换前缀对照 0.97）；GSM8K 97.5→98.0",
+        "block": "作用 L3→L2→L1 恢复路径，把 copy 移出关键路径并省 scheduler CPU；不占 decode 计算步",
+        "engine_change": "改 HiCache host pool 的 copy kernel 与 L2TransferEngine 提交逻辑，无新配置；非 draft、未合入",
+        "active": "created 2026-12-06T09:38:16Z，非 draft，GB300 kernel 微基准 + 端到端 TTFT/吞吐 + GSM8K + 220/52 passed"
+      },
+      "url": "https://github.com/sgl-project/sglang/pull/55766",
+      "status": "已验证",
+      "flag": "新增"
+    },
+    {
+      "id": "N90",
+      "line": "nvidia",
+      "name": "vLLM CPU KV Offload：TP 复制组只存一份 KV",
+      "scenario": [
+        "S1"
+      ],
+      "layers": [
+        "L2"
+      ],
+      "engine": "vLLM KV Offload：对 TP 下跨 rank 复制的 KV group（如单 KV head 模型 share 同一份 KV），CPU offload tier 从「每 rank 各存一份 0.54GB 副本」改为一份共享 mmap 区（/dev/shm/vllm_offload_<id>.mmap，2.15GB / 1260 chunks），扩大同等 CPU 预算下的可缓存前缀量；GSM8K 与 capacity 双客户端验证",
+      "gain": "4×B200，ibm-granite/granite-20b-code-instruct-8k（单 KV head）TP4、2GiB CPU tier：main 4 份 0.54GB/rank vs PR 1 份 2.15GB/1260 chunks。GSM8K 200 题 pass1/pass2 0.630/0.635 → 0.620/0.635（精度持平）。36 prompts×2048 token、GPU 前缀缓存重置后二次 pass：从 CPU 读 prompt token 0 → 73,728（全部），二次 pass 时间 2.38s → 1.13s。173 passed / 6 skipped。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "只对 KV 跨 TP rank 复制的模型（单 KV head / GQA 共享）有效；每 rank KV 不同的模型不适用；收益体现为 CPU tier 容量与二次 pass 命中，不是单次吞吐",
+        "consist": "共享 mmap 区按 chunk 记账，GSM8K pass1/pass2 精度与 main 持平（0.620/0.635），capacity client 二次 pass 由 0 CPU 命中变 73,728 全命中",
+        "block": "改 CPU offload 存储布局，不占 decode 计算步；命中提升直接降二次 pass 时间",
+        "engine_change": "新增共享 offload region 分配路径，无新配置；非 draft、未合入",
+        "active": "created 2026-12-06T02:20:59Z，非 draft，4×B200 端到端 GSM8K + capacity A/B + 173 passed"
+      },
+      "url": "https://github.com/vllm-project/vllm/pull/72134",
+      "status": "已验证",
+      "flag": "新增"
+    },
+    {
+      "id": "N91",
+      "line": "nvidia",
+      "name": "Mooncake TENT：通知 CQ 事件驱动替代 10µs 轮询",
+      "scenario": [
+        "S3",
+        "S2"
+      ],
+      "layers": [
+        "L4"
+      ],
+      "engine": "Mooncake Transfer Engine(TENT)：notification 完成队列原用 usleep(10µs) 轮询（内核 50µs timer slack 下实际约 60µs，每进程约每秒唤醒 16,000 次）；本 PR 在空轮询后对所有通知 CQ 调 ibv_req_notify_cq() 武装、再 poll 完成通道 fd + eventfd（100ms 超时），有完成则持续排空；无完成通道或武装失败回落旧轮询；用于 KV RDMA 传输引擎后台通知线程",
+      "gain": "单机 RoCE v2 loopback mlx5_2→mlx5_4（400Gb/s，MTU4096）、DRAM→DRAM、16KiB WRITE batch=1、3 轮 8s 配对（本 PR 减 base，ns）：p50 -581/-306/-403，p99 -6364/-6414/-6088；23–25µs 尾部事件 2705.7→11.6，>25µs 243.2→33.3。idle 基线该线程占单 CPU 7.13%、15,541.3 次上下文切换/秒；同核 batch=1 调用者被抢占约 15,700 次/秒，p90/p99 +约 6µs。单测 segment_manager 30 / tent_rdma_transport 182 passed 3 skipped / retry 8 / reconnect 6 / lifecycle 29 / bootstrap 4 passed。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "只对有 completion channel 的 TENT notification CQ 生效；无通道或武装失败回落旧 usleep 轮询；classic Transfer Engine 同样轮询但未改（issue #6046 跟踪）",
+        "consist": "武装前完成可能已排队，故武装后再 poll 一次补漏；100ms 仅为安全网（空闲约 10 次唤醒/秒）；自适应退避方案因 completion count 恒为 0 无法重置被弃用",
+        "block": "降后台通知线程抢占与尾部延迟，作用于 KV RDMA 传输引擎而非 decode 计算步",
+        "engine_change": "改 TENT 完成通知等待机制，无新配置；非 draft、未合入",
+        "active": "窗口内（2026-12-05T21:53:16Z..2026-12-06T21:00:00Z），非 draft，400Gb/s RoCE 3 轮配对实测 + 多组单测"
+      },
+      "url": "https://github.com/kvcache-ai/Mooncake/pull/6136",
+      "status": "已验证",
+      "flag": "新增"
+    },
+    {
+      "id": "A68",
+      "line": "ascend",
+      "name": "vLLM-Ascend 回收 KV block 上 C8 V-scale 回填向量化",
+      "scenario": [
+        "S1"
+      ],
+      "layers": [
+        "L2"
+      ],
+      "engine": "vLLM-Ascend KV Offload：C8KVBlockZeroer.zero_block_ids 在 step 边界回收 KV block 时恢复静态 C8_MXFP V-scale 常量，原实现每 block 调一次 fill()（Python slice + view 构造 + copy_ launch，约 28µs host 时间），131k token 请求每层回收数百 block，该 host 循环无法被 NPU 计算掩盖、主导 step 边界；本 PR 改为向量化批量回填",
+      "gain": "Qwen3.5-397B-A17B W4A8C8、128k input / 1 output、160 req @ c16、PD 分离、DRAM pool vs prefix(HBM) baseline：总 token 吞吐相对 baseline 退化 -16.3%→-1.7%，TTFT 退化 +19%→+1.7%；隔夜两轮实测 -1.71% prefill token 吞吐 / -1.70% 总 token 吞吐 / +1.67% TTFT，均在 5% 目标内。CPU 单测 test_model_runner_v2 + test_c8_vscale_kv_connector 484 passed / 1 skipped（torch2.10 / vllm0.34.0 CPU 容器）。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "只对 C8_MXFP（W4A8C8）量化 KV 且 offload 到 DRAM pool、存在大量 block 回收的长请求有效；非 C8 路径不受影响",
+        "consist": "回填恢复的是静态 V-scale 常量，向量化与逐 block fill 等价；精度由 484 CPU 单测与端到端覆盖",
+        "block": "消除 step 边界无法被 NPU 掩盖的 host 循环，直接降 TTFT 与吞吐退化；不占 decode 计算步",
+        "engine_change": "改 C8 KV connector 的 block 回收回填实现，无新配置；非 draft、未合入",
+        "active": "created 2026-12-06T07:25:58Z，非 draft，真实 NPU 隔夜 A/B + 484 passed"
+      },
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/24792",
+      "status": "已验证",
+      "flag": "新增"
+    },
+    {
+      "id": "A69",
+      "line": "ascend",
+      "name": "vLLM-Ascend 修复 retry / recompute 后 AscendStore 池化状态恢复",
+      "scenario": [
+        "S3",
+        "S1"
+      ],
+      "layers": [
+        "L2",
+        "L4"
+      ],
+      "engine": "vLLM-Ascend AscendStore KV Pool：修复重试与重计算路径下池中 KV 注册/租约未正确恢复导致池化失效的问题（stacked on #22274，含 base recovery change，待 #22274 合入后 rebase 只保留 pooling increment）；含同一步抢占/恢复场景",
+      "gain": "未查到端到端吞吐/TTFT 数字（正确性修复）。本地 CPU 证据：五个 recovery/transfer 测试模块 78 passed + 9 subtests；AscendStore scheduler CPU 测试 139 passed + 70 subtests（含同一步 preempt/resume）。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "正确性/一致性修复而非性能优化；只在 retry/recompute 触发时避免池化状态丢失，稳态无收益",
+        "consist": "同一步抢占/恢复下池化状态需与调度一致，78+139 CPU 测试覆盖；stacked on #22274，最终增量待 rebase 收敛",
+        "block": "作用于重试/重计算的 KV 池状态恢复，不占 decode 计算步；避免失败路径下退化为全量重算",
+        "engine_change": "改 AscendStore pooling 恢复逻辑，依赖 #22274；非 draft、未合入",
+        "active": "窗口内（2026-12-05T21:53:16Z..2026-12-06T21:00:00Z），非 draft，78+139 CPU 测试，无端到端数字"
+      },
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/24791",
       "status": "在读",
       "flag": "新增"
     }
