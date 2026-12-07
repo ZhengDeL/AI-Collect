@@ -1,9 +1,9 @@
 {
  "schema_version": "1.0",
- "generated_at": "2026-12-06T09:20:33+08:00",
+ "generated_at": "2026-12-07T09:30:12+08:00",
  "counts": {
-  "nodes": 287,
-  "edges": 308
+  "nodes": 291,
+  "edges": 312
  },
  "views": [
   {
@@ -14919,6 +14919,222 @@
    "updated_by": "案例"
   },
   {
+   "id": "case/20261207-01",
+   "type": "case",
+   "name": "A3 双机 EP32 上开 BF16 fused M…",
+   "one_line": "大模型与 MoE（BF16 + fused MC2，双机 DP4）：某 DP rank 的 logprobs 会依赖另一 rank 上一条已完成的请求（token id 全同、29 个 logprob 全变）",
+   "why": "A3 双机 EP32 上开 BF16 fused MC2：某 DP rank 的 logprobs 会依赖另一 rank 上一条已完成的请求（token id 全同、29 个 logprob 全变）",
+   "principle": "未查到",
+   "stack": [
+    "ascend"
+   ],
+   "domains": [
+    "parallel"
+   ],
+   "engines": [
+    "vllm-ascend"
+   ],
+   "hardware_scope": [
+    "A3 / 910C / 910_93"
+   ],
+   "gain": [
+    {
+     "metric": "精度",
+     "value": "同 prompt/权重/seed/解码参数，把 DP3 上前一条已完成请求从 `World` 改成 `Hello`，钉在 DP1 的贪婪补全会变：29 个生成 token id 全同，但 29 个被选 token 的 logprobs 全变；把 `World` 改回，整条 logprob 向量复原。DP0 做目标同样复现",
+     "source": "https://github.com/vllm-project/vllm-ascend/issues/24808",
+     "evidence": "B"
+    }
+   ],
+   "pitfalls": [
+    {
+     "hit": "无报错，属静默的跨 rank 数值耦合：目标请求 token id 不变、logprob 全变（batch invariance 下 L1 断言会因此失败）",
+     "fix": "根因：原文只给出复现与隔离（关 fused MC2 即恢复、6 个同步请求、无 sleep/wake 周期），未定位到 kernel；两条节点都打了同一个 batch_invariant.py 的 Meta 实现补丁（npu_reduce_sum_batch_invariant 形状推导），融合开/关两次运行都带着它　修法：原文未给根因修法；可用对照：`--additional-config '{\"enable_fused_mc2\":0,...}'`（关掉 BF16 fused MC2）即不复现"
+    },
+    {
+     "hit": "单看 token id 一致会误判为「batch invariant 已生效」",
+     "fix": "根因：logprobs 是比对指标里更敏感的一层　修法：batch invariance 自检必须同时比 token id 与 top-k logprob，且要跑「peer 上一条请求不同」的对照"
+    }
+   ],
+   "maturity": "experimental",
+   "urls": [
+    "https://github.com/vllm-project/vllm-ascend/issues/24808"
+   ],
+   "evidence": "B",
+   "status": "candidate",
+   "tags": [
+    "实战案例",
+    "昇腾"
+   ],
+   "changelog": [
+    {
+     "date": "",
+     "change": "收录自案例库"
+    }
+   ],
+   "updated_at": "2026-11-22",
+   "updated_by": "案例"
+  },
+  {
+   "id": "case/20261207-02",
+   "type": "case",
+   "name": "A3 单卡 Qwen3.5-0.8B + Suffi…",
+   "one_line": "大模型与 MoE（混合 GDN + 投机）：FULL 图 padding 行数与 CPU seq-lens 维度不等，5/5 必崩；关 adaptive 5/5 通过",
+   "why": "A3 单卡 Qwen3.5-0.8B + Suffix 投机开 adaptive verification：FULL 图 padding 行数与 CPU seq-lens 维度不等，5/5 必崩；关 adaptive 5/5 通过",
+   "principle": "未查到",
+   "stack": [
+    "ascend"
+   ],
+   "domains": [
+    "parallel"
+   ],
+   "engines": [
+    "vllm-ascend"
+   ],
+   "hardware_scope": [
+    "A3 / 910C / 910_93"
+   ],
+   "gain": [
+    {
+     "metric": "精度",
+     "value": "adaptive 档 5/5 运行在断言处失败（未产出输出）；同用例关 adaptive（[graph-async]）5/5 通过，且每次 8 条 completion 与普通贪婪解码逐 token 一致",
+     "source": "https://github.com/vllm-project/vllm-ascend/issues/24812",
+     "evidence": "B"
+    }
+   ],
+   "pitfalls": [
+    {
+     "hit": "RuntimeError: The size of tensor a (2) must match the size of tensor b (3) at non-singleton dimension 0（AscendMambaHybridModelState._build_attn_metadata_for_batch → build_attn_metadata → _remove_spec_graph_padding_queries，`inactive = (seq_lens[:num_reqs] == 0)",
+     "fix": "根因：adaptive FIA padding helper（worker/v2/model_runner.py:1774-1794）在图上还有空余 token 位时会追加一条合成请求；hybrid model-state（worker/v2/model_states/mamba_hybrid.py:542-570/602-624）按 padding 后的请求数分配 draft metadata，却只传固定容量 seq-lens buffer、没带上单独准备的 upper bound，满容量时 fallback upper bound 没有合成行 → 2 行 vs 3 行　修法：原文未给 patch；workaround 用 [graph-async]（关 adaptive verification）。方向：让 padding 行在 per-request 字段里表示一致，GDN 才能跳过它"
+    }
+   ],
+   "maturity": "experimental",
+   "urls": [
+    "https://github.com/vllm-project/vllm-ascend/issues/24812"
+   ],
+   "evidence": "B",
+   "status": "candidate",
+   "tags": [
+    "实战案例",
+    "昇腾"
+   ],
+   "changelog": [
+    {
+     "date": "",
+     "change": "收录自案例库"
+    }
+   ],
+   "updated_at": "2026-11-22",
+   "updated_by": "案例"
+  },
+  {
+   "id": "case/20261207-03",
+   "type": "case",
+   "name": "A2 910B4-1×8 上 nightly v0.…",
+   "one_line": "图捕获）：decode 图捕获阶段必卡死在 NPUGraph.super_kernel_optimize，8 次启动只成功 1 次，且相对默认路径零收益",
+   "why": "A2 910B4-1×8 上 nightly v0.34.0 开 enable_static_kernel：decode 图捕获阶段必卡死在 NPUGraph.super_kernel_optimize，8 次启动只成功 1 次，且相对默认路径零收益",
+   "principle": "未查到",
+   "stack": [
+    "ascend"
+   ],
+   "domains": [
+    "parallel"
+   ],
+   "engines": [
+    "vllm-ascend"
+   ],
+   "hardware_scope": [
+    "A2 / 910B / 910B4-1（Atlas 300I A2）"
+   ],
+   "gain": [
+    {
+     "metric": "延迟",
+     "value": "P0 TPOT：v0.32.0rc1+CANN 9.2.1 开 static_kernel 20.9→15.0 ms（−28%）；v0.34 nightly 唯一成功启动那次 static_kernel 开 12.4 ms、关（默认）12.1 ms，默认路径 280 s 确定性起服",
+     "source": "https://github.com/vllm-project/vllm-ascend/issues/24785",
+     "evidence": "B"
+    }
+   ],
+   "pitfalls": [
+    {
+     "hit": "确定性 deadlock：worker 停在 NPUGraph.super_kernel_optimize（torch_npu/npu/graphs.py:739）← torch_npu_graph_wrapper（vllm_ascend/worker/v2/utils.py:213）← CudaGraphManager.capture ← ModelAclGraphManager.capture；EngineCore 反复打 `shm_broadcast` 'No available shared memory ",
+     "fix": "根因：约 8 次启动仅第 1 次成功，之后不论 enable_super_kernel 开关、清 compile-cache 卷、清 /dev/shm 残留 psm_* 段、整机重启都卡；作者怀疑是 static-kernel run-package 安装路径的 rank 同步问题（static_kernel.py 里 'failed to destroy local gloo groups after install_and_sync_run_pkgs' 注释就在附近），未定论　修法：原文建议：该模型/硬件组合先 gate 掉 enable_static_kernel；v0.34 上默认 npugraph_ex 已经同样快，直接不开启"
+    }
+   ],
+   "maturity": "experimental",
+   "urls": [
+    "https://github.com/vllm-project/vllm-ascend/issues/24785"
+   ],
+   "evidence": "B",
+   "status": "candidate",
+   "tags": [
+    "实战案例",
+    "昇腾"
+   ],
+   "changelog": [
+    {
+     "date": "",
+     "change": "收录自案例库"
+    }
+   ],
+   "updated_at": "2026-11-22",
+   "updated_by": "案例"
+  },
+  {
+   "id": "case/20261207-04",
+   "type": "case",
+   "name": "MiniCPM5 系列 Ascend 适配",
+   "one_line": "小模型（模型适配，进行中）：1B/2B 走通用 Llama 路径可先行，15B-A2.5B MoE 因 vLLM pin 落后 293 个 commit 卡在 CI 合入前",
+   "why": "MiniCPM5 系列 Ascend 适配：1B/2B 走通用 Llama 路径可先行，15B-A2.5B MoE 因 vLLM pin 落后 293 个 commit 卡在 CI 合入前",
+   "principle": "未查到",
+   "stack": [
+    "ascend"
+   ],
+   "domains": [
+    "parallel"
+   ],
+   "engines": [
+    "vllm-ascend"
+   ],
+   "hardware_scope": [
+    "A2 / 910B / 910B3"
+   ],
+   "gain": [
+    {
+     "metric": "精度",
+     "value": "未给（验收标准要求 lm-eval 精度基线与 GPU 参考对齐，尚未产出）",
+     "source": "https://github.com/vllm-project/vllm-ascend/issues/24787",
+     "evidence": "B"
+    }
+   ],
+   "pitfalls": [
+    {
+     "hit": "15B-A2.5B 无法在 CI 下合入：vllm-ascend main 固定的 vLLM commit 65ada0c4 落后 MiniCPM5 合入点 77b42a2 约 293 个 commit",
+     "fix": "根因：上游 config/arch 注册在 vLLM 核心里，平台实现要等 .github/vllm-main-verified.commit 抬到 ≥77b42a2　修法：1B/2B 不受影响先做（PR #24790）；15B 用 draft PR #24793 记录计划等 pin"
+    },
+    {
+     "hit": "15B 只有 2 个 KV head，TP>1 会把 KV head 切碎",
+     "fix": "根因：模型结构约束　修法：TP=1 + DP/EP；HCCL_BUFFSIZE=1024；不要开 --enable-eplb"
+    }
+   ],
+   "maturity": "experimental",
+   "urls": [
+    "https://github.com/vllm-project/vllm-ascend/issues/24787"
+   ],
+   "evidence": "B",
+   "status": "candidate",
+   "tags": [
+    "实战案例",
+    "昇腾"
+   ],
+   "changelog": [
+    {
+     "date": "",
+     "change": "收录自案例库"
+    }
+   ],
+   "updated_at": "2026-11-22",
+   "updated_by": "案例"
+  },
+  {
    "id": "engine/vllm",
    "name": "vLLM",
    "alias": [
@@ -18442,6 +18658,30 @@
    "to": "engine/vllm-ascend",
    "type": "runs_on",
    "note": "A2 上 DS-V4.1-Flash 强开 Turb… 在 vLLM-Ascend 上实跑"
+  },
+  {
+   "from": "case/20261207-01",
+   "to": "engine/vllm-ascend",
+   "type": "runs_on",
+   "note": "A3 双机 EP32 上开 BF16 fused M… 在 vLLM-Ascend 上实跑"
+  },
+  {
+   "from": "case/20261207-02",
+   "to": "engine/vllm-ascend",
+   "type": "runs_on",
+   "note": "A3 单卡 Qwen3.5-0.8B + Suffi… 在 vLLM-Ascend 上实跑"
+  },
+  {
+   "from": "case/20261207-03",
+   "to": "engine/vllm-ascend",
+   "type": "runs_on",
+   "note": "A2 910B4-1×8 上 nightly v0.… 在 vLLM-Ascend 上实跑"
+  },
+  {
+   "from": "case/20261207-04",
+   "to": "engine/vllm-ascend",
+   "type": "runs_on",
+   "note": "MiniCPM5 系列 Ascend 适配 在 vLLM-Ascend 上实跑"
   },
   {
    "from": "engine/vllm",
