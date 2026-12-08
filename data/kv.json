@@ -1,6 +1,6 @@
 {
   "version": "v1",
-  "generated_at": "2026-12-08T04:10:48+08:00",
+  "generated_at": "2026-12-09T05:05:53+08:00",
   "items": [
     {
       "id": "N1",
@@ -4235,6 +4235,434 @@
         "active": "窗口内新建（created 2026-12-07T16:59:52Z，updated 2026-12-07T17:55:51Z，7 comments）；无端到端数字，QA 结论 needs follow-up"
       },
       "url": "https://github.com/NVIDIA/TensorRT-LLM/pull/23517",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N98",
+      "line": "nvidia",
+      "name": "vLLM MooncakeConnector 新增 RD2H 两段式跨节点 KV 搬运：Prefill GPU → Decode 主机 DRAM → Decode GPU",
+      "scenario": [
+        "S2"
+      ],
+      "layers": [
+        "L1",
+        "L2",
+        "L4"
+      ],
+      "engine": "vLLM v0.34.0+ 的 vllm/v1/kv_offload 体系 + MooncakeConnector（#60523 Phase 4 的一部分）；新增 vllm/v1/kv_offload/cpu/worker.py 的只读 HostBufferRegion、CPUOffloadingWorker.host_buffer_regions()、cpu_tensor_rows()",
+      "gain": "E2E 8×H20 400G RoCE，temperature=0.0，100% Bit-Exact vs Standalone，Zero Errors；覆盖 TP1→TP1（Qwen2.5-0.5B-Instruct，Async H2D sync=0 与 Sync H2D sync=64 MiB，tiny/exact/partial-tail/2K prompt、warm ext、8× 并发 dedup、/reset_prefix_cache）、TP2→TP2（DeepSeek-R1-Distill-Qwen-1.5B，Multi-rank barrier world_size=2）、TP1→TP2 与 TP2→TP1 异构 TP head split/gather 直写 host pool，全部 100% match；未查到吞吐/时延数字",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "只覆盖 P/D 分离下 decode 侧主机 DRAM 承接远端写；decode HBM 直接取块（D2D）的老路径不变；前提是 vllm.v1.kv_offload 的 CPU host 池已启用",
+        "consist": "E2E 是温度 0 的位级比对，只报 100% match，未给带宽与一致性窗口口径",
+        "block": "远端 GPUDirect RDMA 写直接落 host DRAM、不占 decode HBM；但 host→decode GPU 的 H2D 回填仍要做，是否阻塞 decode 步未给数据",
+        "engine_change": "改 vllm/v1/kv_offload/cpu/worker.py 与 MooncakeConnector 路径，属引擎侧改动，无新用户参数",
+        "active": "窗口内创建（created 2026-12-08T02:19:30Z，open 未合入，mergeable_state=blocked）；证据为作者自测 8×H20 400G RoCE 位级 E2E，无第三方复现"
+      },
+      "url": "https://github.com/vllm-project/vllm/pull/72612",
+      "status": "在读",
+      "flag": "新增"
+    },
+    {
+      "id": "N99",
+      "line": "nvidia",
+      "name": "vLLM KV 卸载对象存储层接入 Azure Blob：NIXL AZURE_BLOB 后端可选",
+      "scenario": [
+        "S1"
+      ],
+      "layers": [
+        "L1",
+        "L3",
+        "L4"
+      ],
+      "engine": "vLLM native KV offload tiering 的对象存储层（type=\"obj\"）+ NIXL；新增可选 backend 选择器，默认仍 OBJ；测试 commit 67bbb93299c7328f821c0313d6ada30da483058f",
+      "gain": "未查到吞吐/时延数字（PR 未附 benchmark）；行为原文：Azure Blob Storage 可用 type: \"obj\" 且 backend: \"AZURE_BLOB\" 选择，既有 S3 配置保持默认行为",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "只在对象存储二级层（obj）路径生效；既有 S3 配置行为不变",
+        "consist": "无性能与端到端一致性数字；依赖 NIXL 对 Azure Blob 的支持",
+        "block": "对象存储读为按需回载，是否阻塞 decode 步未给数据",
+        "engine_change": "在 tiering 对象存储层加一个可选 backend 选择器，不改接口，需 NIXL 侧支持 AZURE_BLOB",
+        "active": "窗口内合入（created 2026-12-03T17:31:30Z，merged 2026-12-08T10:20:00Z）；证据为官方仓源码与文档级"
+      },
+      "url": "https://github.com/vllm-project/vllm/pull/71646",
+      "status": "已验证",
+      "flag": "新增"
+    },
+    {
+      "id": "N100",
+      "line": "nvidia",
+      "name": "vLLM 原生 OffloadingConnector 的 CPU 层与 fs 层在 Qwen3.6-35B-A3B 上标为已验证：CPU tier 容量门槛与有效前缀容量口径",
+      "scenario": [
+        "S1"
+      ],
+      "layers": [
+        "L1",
+        "L2",
+        "L3"
+      ],
+      "engine": "vLLM v0.34.0（含 #57145）OffloadingConnector（Python frontend、--enforce-eager、--max-model-len 16384、--max-num-seqs 16）；CPU tier = TieringOffloadingSpec 64 GiB + blocks_per_chunk 1 + LRU；fs tier = 8 GiB CPU staging + fs 二级层（type fs、持久 root_dir、8 读/写线程）、PYTHONHASHSEED=0；kv_offload_support.offloading_cpu / offloading_fs 被标记为已验证",
+      "gain": "Qwen/Qwen3.6-35B-A3B-FP8，1×H100（TP1）：五次 GSM8K 诊断两种配置都是 31/32（小样本，作者明示非完整基准）；两条口径原文：CPU tier 必须大于 GPU KV cache（约 36 GiB），否则该 tier 只是镜像 GPU；有效前缀缓存容量 = num_gpu_blocks × 1088 ≈ 2.2M token",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "只覆盖 Qwen3.6-35B-A3B 的 offloading_cpu / offloading_fs 两个能力标记，不能外推到其它模型",
+        "consist": "31/32 是五次 GSM8K 小样本诊断；fs 层只给 staging 与后端配置，未给磁盘容量、命中统计与一致性窗口",
+        "block": "未给 TTFT/TPOT/吞吐数字，无法判断回填是否落在关键路径",
+        "engine_change": "只改模型支持标记与文档，不改引擎逻辑",
+        "active": "窗口内创建（created 2026-12-08T13:55:22Z，open 未合入）；证据为作者 1×H100 官方自测，无第三方复现"
+      },
+      "url": "https://github.com/vllm-project/vllm/pull/72834",
+      "status": "在读",
+      "flag": "新增"
+    },
+    {
+      "id": "N101",
+      "line": "nvidia",
+      "name": "vLLM CPU 卸载层支持 cpu.invalidate 失效提示：租约失效与请求级失效，KV chunk 生命周期区分 eviction/invalidation",
+      "scenario": [
+        "S1"
+      ],
+      "layers": [
+        "L2"
+      ],
+      "engine": "vLLM native KV offload 的 CPU tier（vllm/v1/kv_offload/cpu/）+ Rust frontend offloading.rs；#69888 work item 4（item1 #70026、item2 #70151、item3 #70251）",
+      "gain": "未查到吞吐/时延数字（行为正确性改动）；行为原文：cpu/hints.py 的 parse_cpu_actions 新增 cpu.invalidate（lease_id 或 scope:\"request\"）→ CPUActions；cpu/retention.py 中租约失效等同 cpu.release，on_new_request 返回 HintInvalidations；cpu/manager.py 丢弃无其他存活租约持有的 key，正在 load/store 的 chunk 先打标、传输完成后再删；cpu/policies/base.py 增 ChunkStatus.invalidated；cpu/spec.py 与 offloading.rs 给 vllm:kv_offload_cpu_chunk_lifetime_seconds 加 reason 标签（eviction / invalidation）",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "只作用于 CPU 卸载层的 lease / request 级失效提示，不影响 GPU 前缀缓存与二级层",
+        "consist": "失效与租约释放共用回收路径，多副本一致性依赖租约存活状态；正在传输的 chunk 会短暂占容量",
+        "block": "被标记 chunk 需等当前传输完成才真正释放，可能延后后续请求拿容量",
+        "engine_change": "改 vllm/v1/kv_offload/cpu/hints.py、retention.py、manager.py、policies/base.py、spec.py 与 Rust frontend offloading.rs",
+        "active": "窗口内合入（created 2026-12-02T02:36:09Z，merged 2026-12-08T16:47:24Z）；证据为官方仓源码级与 release 行为"
+      },
+      "url": "https://github.com/vllm-project/vllm/pull/71189",
+      "status": "已验证",
+      "flag": "新增"
+    },
+    {
+      "id": "N102",
+      "line": "nvidia",
+      "name": "vLLM CPU 卸载 worker 拆出 CPUEndpoint 抽象：跨节点 CPU offload 三段式第 1 段（行为保持不变）",
+      "scenario": [
+        "S2"
+      ],
+      "layers": [
+        "L2"
+      ],
+      "engine": "vLLM native KV offload：新增 CPUEndpoint（vllm/v1/kv_offload/cpu/endpoints/base.py，约定 cpu_rows、blocks_per_chunk、layer_refs_per_group、create_next_worker_view 等），原逻辑原样迁入 LocalCPUEndpoint（cpu/endpoints/local.py：共享区视图或私有 pinned 张量、prefault/pin 节流、shutdown）；CPUOffloadingSpec 与 TieringOffloadingSpec 构造 endpoint 交给 CPUOffloadingWorker(endpoint=…)，worker 只做搬运计划与排队；测试迁到 tests/v1/kv_offload/cpu/endpoints/test_local.py",
+      "gain": "未查到性能数字（作者明示本段行为保持不变，是跨节点 CPU offload 三段式之第 1 段；第 2 段为 prepped NIXL copy engine #72819，第 3 段为 remote endpoint）",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "只是重构，不改变现有 CPU tier 的行为、容量与命中口径",
+        "consist": "无一致性语义变化；endpoint 契约把布局（layer_refs_per_group 等）显式化",
+        "block": "无阻塞语义变化",
+        "engine_change": "改 vllm/v1/kv_offload/cpu/ 目录结构与 spec 构造路径，worker 与 endpoint 解耦",
+        "active": "窗口内创建（created 2026-12-08T13:03:24Z，open 未合入）；证据为源码级，无实测"
+      },
+      "url": "https://github.com/vllm-project/vllm/pull/72818",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N103",
+      "line": "nvidia",
+      "name": "vLLM CPU 卸载层新增 store 准入上限 max_store_usage_ratio：防止小 primary tier 被长请求的 store 填满而饿死 promotion",
+      "scenario": [
+        "S1"
+      ],
+      "layers": [
+        "L2",
+        "L3"
+      ],
+      "engine": "vLLM native KV offload CPU manager：CPUOffloadingManager 新增 max_store_usage_ratio（默认 1.0），构造时一次算出 store_chunk_limit = floor(ratio × num_chunks + eps) 并限制单次 store 的新增 chunk 数；CPUOffloadingSpec 读取该键，TieringOffloadingSpec 转发给 primary tier",
+      "gain": "集群验证：ancestor image 486a9b171d + 四个 vllm/ 文件与测试文件 overlay（head 134c61ca34）→ tests/v1/kv_offload 相关用例 119 passed, 3 warnings in 31.27s；未查到吞吐/时延数字",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "只影响 CPU primary tier 的 store 准入；默认 1.0 即旧行为，只有显式调小才生效",
+        "consist": "准入按 chunk 数计算，与 token 数、层数无关，多层模型需自行折算口径",
+        "block": "不阻塞 decode 步，代价是把长请求的 store 延后排队",
+        "engine_change": "只加一个 manager 构造参数与 extra_config 键，不改核心文件",
+        "active": "窗口内创建（created 2026-12-08T15:55:05Z，open 未合入）；证据为作者集群自测（119 用例通过），无性能数字"
+      },
+      "url": "https://github.com/vllm-project/vllm/pull/72869",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N104",
+      "line": "nvidia",
+      "name": "vLLM SimpleCPUOffloadConnector 限制单次 CUDA restore 提交约 32 MiB：避免大额 restore 与其它请求 metadata 上传争用 H2D copy engine",
+      "scenario": [
+        "S1"
+      ],
+      "layers": [
+        "L2"
+      ],
+      "engine": "vLLM v1/simple_kv_offload 的内存 DMA 后端：当 runner 为某次 forward 给出非零 token 数时，把每次 CUDA restore 提交限到约 32 MiB，允许一个更大的 descriptor；回归命令 pytest tests/v1/simple_kv_offload/test_worker.py tests/v1/simple_kv_offload/test_hip_mem_ops.py",
+      "gain": "A100 trace：调度器下发 2 GiB restore 时，与独立请求的 metadata 上传共享同一条 H2D copy engine；A100 eager FP16 原生 FlashInfer，每臂 6 次交错采样取中位数比较完整两 token 生成调用；8 条同混合负载 trace 确认每个改后 restore 用 64 或 65 个 DMA batch；回归 59 passed, 1 skipped, 1 warning in 35.62s；实验环境为种子化本地 Llama（16 层、hidden 512、8 KV heads、block size 16、GPU KV 与 host store 各 5 GiB、预热 257-token prompt 后 reset）；未查到端到端 TTFT 提升数字",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "只作用在 SimpleCPUOffloadConnector 的内存 DMA 路径",
+        "consist": "拆批只改提交粒度，不改数据内容；正文未给位级比对说明",
+        "block": "拆批后 restore 完成时间变长，是否推迟首 token 未给数字",
+        "engine_change": "改内存 DMA 后端的提交粒度（上限约 32 MiB），属引擎侧行为变化",
+        "active": "窗口内创建（created 2026-12-08T03:51:44Z，open 未合入）；证据为作者 A100 trace 与本地回归，无第三方复现"
+      },
+      "url": "https://github.com/vllm-project/vllm/pull/72645",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N105",
+      "line": "nvidia",
+      "name": "vLLM OffloadingConnector 对 Mamba/GDN 混合模型禁用同步 CPU 命中回载：修正 sync_load_budget_bytes 下 0/32 正确输出",
+      "scenario": [
+        "S1"
+      ],
+      "layers": [
+        "L2"
+      ],
+      "engine": "vLLM OffloadingConnector + hybrid Mamba/GDN 模型（如 Qwen3.5）；#70632 的短期护栏（@orozery 在 #70633 建议）；运行时告警 sync_load_budget_bytes=1073741824 is not supported for models with Mamba layers yet; loading CPU hits asynchronously instead.",
+      "gain": "已发布 vLLM 0.34.0（L40S、Qwen3.5-0.8B、OpenAI server）独立复核：1 GiB sync budget 下 0/32 正确答案，budget 0 下 32/32，CPU tier 命中数相同；代价原文：混合模型设了 sync budget 就失去其 TTFT 收益（CPU 命中多等一步），但输出正确",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "只影响含 Mamba 层的混合模型；纯 attention 模型不受影响",
+        "consist": "根因是每步 preprocess_state 的 Mamba prefix-cache 预拷贝会从命中块读状态，异步回载绕开该读取",
+        "block": "CPU 命中改异步后不再占用 sync 预算，代价是命中要等一步",
+        "engine_change": "改 OffloadingConnector 对 sync_load_budget_bytes 的支持判定并加运行时告警，不加新参数",
+        "active": "窗口内合入（created 2026-12-08T06:52:29Z，merged 2026-12-08T13:40:09Z）；证据为作者在已发布 0.34.0 上的独立复核"
+      },
+      "url": "https://github.com/vllm-project/vllm/pull/72696",
+      "status": "已验证",
+      "flag": "新增"
+    },
+    {
+      "id": "N106",
+      "line": "nvidia",
+      "name": "NVIDIA Dynamo 两段路由把 CPU offload 命中计入 cache affinity：CPU 前缀可以赢下 cache tier",
+      "scenario": [
+        "S3"
+      ],
+      "layers": [
+        "L2",
+        "L5"
+      ],
+      "engine": "NVIDIA Dynamo router（lib/router）两段路由策略：cache affinity 现在同时算 GPU（device）重合与 host（CPU）重合；load gates、严格 cache 阈值与 least-loaded 平局规则不变",
+      "gain": "示例（10-block 请求，worker A 无缓存且 0 活跃请求；worker B CPU offload 8 blocks、4 活跃请求）：此前两者都算 0 分、由负载决出，A 胜；现在 B 计 0.75×8=6 blocks、比值 0.6 > 0.5，B 胜；测试 host_overlap_can_win_the_cache_tier、host_cache_weight_follows_router_config（权重 0.75 / 0.25 / 0.0）；核心逻辑约 36 行；未查到端到端 TTFT 或命中率提升数字",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "只影响两段路由的 cache affinity 打分，不影响单段路由或显式策略",
+        "consist": "CPU 命中按 block 数与 host_overlap 权重折算，与实际 CPU tier 容量口径需对齐",
+        "block": "路由决策在调度侧，不占 decode 步",
+        "engine_change": "改 Dynamo router 打分逻辑（约 36 行核心逻辑），需升级 router 版本",
+        "active": "窗口内合入（created 2026-10-06，merged 2026-12-08T02:10:32Z）；证据为作者单元测试与示例，无端到端数字"
+      },
+      "url": "https://github.com/ai-dynamo/dynamo/pull/15689",
+      "status": "已验证",
+      "flag": "新增"
+    },
+    {
+      "id": "N107",
+      "line": "nvidia",
+      "name": "SGLang HiCache 把 Mooncake sidecar 查询限制在 KV 命中前缀内：少查 sidecar key 换来 TTFT/TPOT 下降",
+      "scenario": [
+        "S3"
+      ],
+      "layers": [
+        "L3",
+        "L4"
+      ],
+      "engine": "SGLang HiCache + MooncakeStore.batch_exists_v2：只为主 KV 连续命中前缀构造 sidecar object key，全命中时复用原 key 列表；若对选中尾窗取租约失败则用完整请求重试；对比 SGLang main a30ceda526ca707bc2524069d752ea57426d3d7c + 本补丁，真实 Mooncake 环境",
+      "gain": "v0.3.14 MLA+KDA+Indexer 部分命中：384→96、258→162、TTFT 722.41→612.65（-15.2%）、TPOT 772.95→652.63（-15.6%）；v0.3.14 MLA+KDA 部分命中 256→64、130、470.42→461.16（-2.0%）、513.55→504.14（-1.8%）；v0.3.14 MLA+KDA+Indexer 全命中 384、258、933.46→933.47（<0.1%）、1093.70→1077.75（-1.5%）；v0.3.14 MLA+SWA+grouped pool 部分命中 256→60、258→160、638.02→560.43（-12.2%）、691.76→595.66（-13.9%）；v0.3.13 MLA+KDA+Indexer 部分命中 384→96、512→224、355.58→244.93（-31.1%）、366.37→294.00（-19.8%）；v0.3.13 MLA+KDA 部分命中 256→64、384→192、294.87→221.76（-24.8%）、304.58→228.72（-24.9%）",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "只作用在 Mooncake sidecar（多级 KV 对象）查询路径；部分命中收益最大，全命中几乎无变化",
+        "consist": "尾窗取租约失败会退回完整请求重试，该重试路径的成本未单独给数字",
+        "block": "查询发生在 host 侧，收益体现为 TTFT/TPOT 下降",
+        "engine_change": "改 HiCache/MooncakeStore 侧的 key 构造逻辑，不改用户配置",
+        "active": "窗口内创建（created 2026-12-08T05:18:28Z，open 未合入）；证据为作者真实 Mooncake A/B，无第三方复现"
+      },
+      "url": "https://github.com/sgl-project/sglang/pull/56220",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N108",
+      "line": "nvidia",
+      "name": "Mooncake Store cuFile DFS 适配器：DFS 副本直接读进 GPU 显存（GPUDirect Storage），省掉 host 暂存一跳",
+      "scenario": [
+        "S2",
+        "S3"
+      ],
+      "layers": [
+        "L1",
+        "L3"
+      ],
+      "engine": "Mooncake Store（实现 RFC #5416，延续 #5201 的 host 直读模式）：CufileFsAdapter : PosixFsAdapter，构建需 -DUSE_DFS_CUFILE=ON（隐含 USE_CUDA，链接 libcufile）；device iovec 用 cuFileRead 从 shard fd 的 O_DIRECT 孪生 fd 读（经 /proc/self/fd 打开，每 fd 注册一次，CloseFile 释放），host iovec 仍用 preadv，允许混用；mooncake-store/tests/dfs_device_read_bench.cpp 为可复现 benchmark（不是 ctest）；master 侧 cuFile 仍用 POSIX 分配器，shard 文件与旧 master 一致",
+      "gain": "原文带宽口径：256 KiB 对象在未开并发读池时为 0.27 GB/s，对比 posix 的 1.9 GB/s；读池由 MOONCAKE_DFS_CUFILE_IO_THREADS 控制（默认 16，范围 0–1024，0 表示在调用线程按序读），开启并发批量读后的数值在本轮取到的正文段中未查到",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "完全 opt-in：必须构建时 -DUSE_DFS_CUFILE=ON 且客户端设 MOONCAKE_DFS_FS_ADAPTER=cufile，posix 与 hf3fs 路径不变",
+        "consist": "老 master 用 posix 可服务新 cufile 客户端；但老 master 被配成 cufile 会因未知适配器拒绝配置——必须先升 master",
+        "block": "cuFileRead 是同步且 O_DIRECT 无预读，靠共享读池并发批量读；shard I/O 不再按 shard 串行化，读失败不再经重开 fd 重试",
+        "engine_change": "需重新构建 Mooncake（-DUSE_DFS_CUFILE=ON）并改客户端环境变量，属部署级改动",
+        "active": "窗口内创建（created 2026-12-08T03:34:08Z，open 未合入，+1505/-15、24 files）；证据为作者 benchmark 与源码，无第三方复现"
+      },
+      "url": "https://github.com/kvcache-ai/Mooncake/pull/6177",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N109",
+      "line": "nvidia",
+      "name": "（已否）vLLM 多 group store 候选按 token 前沿序交织：作者自测失败并建议关闭",
+      "scenario": [
+        "S1"
+      ],
+      "layers": [
+        "L1",
+        "L2"
+      ],
+      "engine": "vLLM native KV offload 的 select_store_candidates：原实现遍历 KV cache group，返回 key 按 group 拼接；本 PR 试图按每个 chunk 结束 token 位置交织成 token 前沿序",
+      "gain": "未查到收益数字；作者结论原文：Validation failed — 改动破坏多 group 与 SWA 卸载（on_compute.build_store_jobs 的 GPU 源块按 group-major 构造，为 GPULoadStoreSpec 契约所必需），建议关闭",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "对多 group 与 SWA 卸载配置不兼容",
+        "consist": "与 group-major 的 GPULoadStoreSpec 契约冲突",
+        "block": "未做性能验证",
+        "engine_change": "强行合并会破坏 store job 构造契约，收益不可验证",
+        "active": "窗口内创建（created 2026-12-08T14:46:22Z，open 未合入）；作者已自评应关闭，登记以免重复采信"
+      },
+      "url": "https://github.com/vllm-project/vllm/pull/72849",
+      "status": "已否",
+      "flag": "新增"
+    },
+    {
+      "id": "A73",
+      "line": "ascend",
+      "name": "vLLM-Ascend 把 UCM（Unified Cache Manager）预装进运行时镜像并补 A2 单卡外部 KV Cache CI：外部前缀缓存交付不再靠用户自装",
+      "scenario": [
+        "S1",
+        "S3"
+      ],
+      "layers": [
+        "L2",
+        "L5"
+      ],
+      "engine": "vLLM-Ascend UCMConnector（外部 KV Cache 存储与复用、持久化前缀缓存）：Dockerfile 统一管 UCM wheel 版本；平台矩阵 Ascend A2/A3/A5 × Ubuntu/openEuler 全部 Supported，A2 示例 uc-manager[cann921-a2]==0.10.0；不新增 Connector 接口；用法 ENABLE_UCM_PATCH=1 PYTHONHASHSEED=42 vllm serve --enable-prefix-caching --kv-transfer-config '{\"kv_connector\":\"UCMConnector\",\"kv_role\":\"kv_both\",\"kv_connector_extra_config\":{\"UCM_CONFIG_FILE\":\"/config/ucm.yaml\"}}'（单卡 Cache|Posix 后端）；文档 docs/source/user_guide/feature_guide/ucm_deployment.md#persistent-prefix-cache-on-one-npu；基于 vLLM main bb3c77db33af7fe5117a125bbf138a38099f59bc",
+      "gain": "新增 PR CI 用例：A2 单卡外部 KV Cache 功能测试（关闭本地前缀缓存、仅靠 UCM 复用），场景为首次请求 cached_tokens==0 → 等 UCM 写入完成 → 重复同请求 cached_tokens>0；验证状态：A2 单卡 runner 分配已验证，A2 真机端到端待 PR CI；镜像集成覆盖 A2/A3/A5 但自动化测试范围仅 A2 单卡；未查到吞吐/时延数字",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "只解决 UCM 的安装与版本交付，不改变 UCM 本身的缓存语义",
+        "consist": "依赖 UCM 写入完成后才可复用（CI 用例显式等待），写入延迟与跨副本一致性未给数字",
+        "block": "未给是否阻塞 decode 步的数据",
+        "engine_change": "改 vLLM-Ascend 运行时镜像与 CI；使用者仍需自备 UCM 配置（UCM_CONFIG_FILE）与后端（Cache|Posix）",
+        "active": "窗口内创建（created 2026-12-08T02:59:53Z，updated 2026-12-08T03:40:35Z，draft=True、mergeable_state=dirty，+199/-8、12 files）；证据为官方仓 PR 与 PR CI 计划，真机 E2E 未完成"
+      },
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/25039",
+      "status": "在读",
+      "flag": "新增"
+    },
+    {
+      "id": "A74",
+      "line": "ascend",
+      "name": "vLLM-Ascend KV Pool 批内共享前缀去重：同一批并发请求的重复 DRAM 加载只搬一次，再走 NPU HBM D2D 广播",
+      "scenario": [
+        "S2"
+      ],
+      "layers": [
+        "L1",
+        "L2",
+        "L4"
+      ],
+      "engine": "vLLM-Ascend layerwise AscendStore/MooncakeConnectorV2：BaseKVPoolWorker._infer_cache_group_metadata 记录 group_layer_cache_tensors[group_id]（仅未 combined、单段连续、stride/numel 匹配的层可用），非连续/coalesced/多段自动回退到不去重的 batch_copy_get；LayerBatchBuilder._build_key_major_shared 抽取唯一 (key→primary_block_id) 并在 SharedBlockData 记 dup_src_list/dup_dst_list 与 dup_dependents；KVCacheStoreLayerRecvingThread._handle_range_request 在专用 torch.npu.Stream 上做 HBM D2D 广播；primary key 失败（result<0）时把 dup_dependents 传播进 self._invalid_block_ids 并在后续层过滤",
+      "gain": "A3 分离 1P2D（1P=1 实例×16 卡 PP4/TP4；2D=2 实例×16 卡=32 卡 DP8/TP4），MiniMax-M3.1-Flash W4A8C8，MultiConnector（MooncakeConnectorV2 layerwise P→D + AscendStoreConnector Mooncake layerwise DRAM pool on 1P），64 请求/并发 16/131,072 输入 token/1,024 输出 token/共享前缀 117,888 命中 token（90% 命中），每组 64/64 有效、0 驱逐、0 重复 PUT：DRAM+批内 D2D 去重（+ cached addr meta）30,861.16 tok/s、mean TTFT 5,604.45 ms、P90 TTFT 9,221.24 ms，对比不去重 27,570.00 / 6,582.58 / 10,290.14 为 +11.94%，对比 HBM 前缀缓存（THP=madvise）28,697.96 / 5,573.22 / 9,310.05 为 +7.54%；CPU UT：pytest tests/ut/distributed/ascend_store/ 与 tests/ut/kv_transfer/test_ascend_store_layerwise_lifecycle.py → 1,468 passed, 12 skipped（新增 3 例：多层 K/V 位级 torch.equal 一致、primary key 失败传播与过滤、layer_cache_tensors=None 回退）",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "只作用在 layerwise Mooncake DRAM pool 且 KV 布局单段连续的层；非连续布局回退到不去重路径，收益归零",
+        "consist": "位级一致性由 CPU UT 的 torch.equal 保证；NPU 侧只报 64/64 有效判定，未给逐 token 比对",
+        "block": "D2D 广播在专用 torch.npu.Stream 上异步做并与接收队列解耦；未给是否与 compute 流争用 HBM 带宽的数据",
+        "engine_change": "改 layerwise/kv_transfer.py、layerwise/metadata.py、pool_worker.py，无用户配置变化",
+        "active": "窗口内创建（created 2026-12-08T03:05:52Z，updated 2026-12-08T03:27:05Z，open、mergeable_state=blocked，+329/-1、6 files）；证据为作者 A3 1P2D 自测，无第三方复现"
+      },
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/25043",
+      "status": "在读",
+      "flag": "新增"
+    },
+    {
+      "id": "A75",
+      "line": "ascend",
+      "name": "vLLM-Ascend 消除 layerwise AscendStore 的重复 PUT 与逐层加载门控：DRAM 层对 HBM 的延迟差距从 -20.11% 收到 -3.93%",
+      "scenario": [
+        "S2"
+      ],
+      "layers": [
+        "L2",
+        "L4"
+      ],
+      "engine": "vLLM-Ascend Mooncake block-key layerwise AscendStoreConnector：① layerwise/planes/block_key.py 的 _prepare_single_put_session 过滤本次请求已加载的 key（load_block_keys、load_last_block_key）并调用 worker._filter_pool_existing_keys(new_keys)，与 hybrid 的 _prepare_group_sessions 对齐，全部候选被跳过时清空 request.save_block_keys 的未启动槽；② layerwise/pool_worker.py 的 LayerwiseKVPoolWorker._submit_ready_layer_loads 对非 offload、无共享 KV、无 prefetch_layer_map 复用的 block-key layerwise 模式，只保留 layer 0 前的一个 step-start compute_boundary torch.npu.Event 栅栏，后续层 L+1..L+P 异步流水，不再逐层挂 AttentionLoadGate；MemCache GVA、layerwise_offload、prefetch_layer_map 复用、has_shared_kv 保持原门控",
+      "gain": "A3 分离 1P2D（1P=1 实例×16 卡 PP4/TP4；2D=2 实例×16 卡=32 卡 DP8/TP4），MiniMax-M3.1-Flash W4A8C8，MultiConnector（MooncakeConnectorV2 layerwise P→D + AscendStoreConnector Mooncake layerwise DRAM pool on 1P），64 请求/并发 16/131,072 输入 token/1,024 输出 token/共享前缀 117,888 命中 token（90% 命中），每组 64/64 有效、0 驱逐：DRAM 基线（THP=always，prefetch=4）22,927.58 tok/s、mean TTFT 7,813.61 ms、P90 TTFT 13,032.30 ms、duplicate_put 221,040；+去重复 PUT（THP=madvise）24,266.11 / 7,073.56 / 10,889.89、duplicate_put 0，对基线 +5.84%、对 HBM -15.44%；+再跳逐层加载门控（prefetch=32）27,570.00 / 6,582.58 / 10,290.14、duplicate_put 0，对基线 +20.25%（含增量 +13.62%）、对 HBM -3.93%；HBM 前缀缓存（THP=madvise）28,697.96 / 5,573.22 / 9,310.05；CPU UT：6 个 ascend_store / kv_transfer 用例文件 → 322 passed（新增 4 例：请求已加载 key 跳过、单组 existing-key 过滤、requires_exists_before_put=False、四种模式下的 skip_load_gate 判定）",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "只作用在 Mooncake block-key layerwise；MemCache GVA、layerwise_offload、prefetch_layer_map 复用与 has_shared_kv 保持原逐层门控",
+        "consist": "去重靠 key 过滤与 _filter_pool_existing_keys，依赖池内已有 key 的存在性检查语义",
+        "block": "跳门控后 L+1..L+P 异步流水，是否与 attention 流争用 HBM 带宽未给独立数据；作者标注对 HBM 仍差 3.93%",
+        "engine_change": "改 layerwise/planes/block_key.py 与 layerwise/pool_worker.py，无用户配置变化（THP/prefetch 属部署侧参数）",
+        "active": "窗口内创建（created 2026-12-08T02:57:29Z，updated 2026-12-08T03:30:59Z，open、mergeable_state=blocked，+168/-27、4 files）；证据为作者 A3 1P2D 自测，无第三方复现"
+      },
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/25037",
+      "status": "在读",
+      "flag": "新增"
+    },
+    {
+      "id": "A76",
+      "line": "ascend",
+      "name": "vLLM-Ascend KV Pool 支持页内部分前缀命中：--prefix-match-unit 让 layerwise Memcache/Mooncake 恢复到物理页内的子页前缀",
+      "scenario": [
+        "S1",
+        "S3"
+      ],
+      "layers": [
+        "L2",
+        "L4"
+      ],
+      "engine": "vLLM-Ascend AscendStore layerwise pooling（Memcache 与 Mooncake）：Core 与 AscendStore 协调器共同选定可恢复的 hash 边界，调度器钉住精确 checkpoint block 并保留原有请求 block 表；边界保存复用既有 layerwise sender，Memcache 在所有层拷贝完成后发布 GVA 写，Mooncake 用既有 block-key PUT session 在层区间写完后提交对象，worker 在边界写完成后确认钉住的 block；用户侧需 use_layerwise: true 且设置 --prefix-match-unit，不设则保持整块查找",
+      "gain": "CPU UT：pytest tests/ut/distributed/ascend_store（r223 镜像 Core）→ 1,470 passed, 12 skipped，ruff 通过；A3 r223 上 Qwen3.5-35B-A3B、每后端两个 NPU、共置 TP2、MRv2、PIECEWISE graph、APC + MTP（1 draft token），Memcache 用 device SDMA、Mooncake 用 HCCS 与 local_first 分配；探针 token 与 HBM/外部命中数：2,496→2,112/2,112、2,560→2,176/2,176、2,624→2,240/2,240（两后端相同）；外部探针清掉本地 APC 但保留共享池，两后端在各边界产出相同的 64-token 输出，2,176 与 2,240 token 两例还与冷启动输出一致；未查到性能数字（Checklist Performance impact 未勾）",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "必须 use_layerwise: true 且显式 --prefix-match-unit；不设时仍是整块查找",
+        "consist": "PD 分离、模型级精度与匹配性能验证均待做（作者明示）",
+        "block": "边界保存与恢复走 layerwise sender，未给是否阻塞 decode 步的数据",
+        "engine_change": "改 AscendStore 协调器与调度器的边界恢复路径，并新增用户配置项 --prefix-match-unit",
+        "active": "窗口内创建（created 2026-12-08T07:24:44Z，updated 2026-12-08T12:09:52Z，draft=True、mergeable_state=dirty、15 files）；证据为作者 A3 r223 共置功能测试，无性能数据"
+      },
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/25094",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "A77",
+      "line": "ascend",
+      "name": "vLLM-Ascend Mooncake Push 分区缓存扩容与访问隔离：分区缓存改为按 engine 快照缓存，容量提到 16000 条 engine 条目",
+      "scenario": [
+        "S2"
+      ],
+      "layers": [
+        "L4",
+        "L5"
+      ],
+      "engine": "vLLM-Ascend Mooncake KV Transfer：Push 分区缓存改为按 engine 快照组织、每 rank 持有自有层的 map，在 runner 线程构建并把选定分区传进每个传输批，发送线程不再访问分区 LRU；Push 元数据与分区容量提到 16000 条 engine 条目；Pull 元数据与两个派生布局缓存统一改成同容量 LRU，命中时同时 touch 三者，传输提交前重建不完整条目",
+      "gain": "未查到吞吐/时延数字（作者明示 hardware benchmarks pending，Checklist Performance impact 未勾；本地验证已做、CI 待跑）；原文约束：Push 分区缓存原上限 16000 条计的是 engine/rank/layer 组合、Push 元数据缓存只有 128 条且 DP rank engine ID 各异时会反复逐出 peer；缓存上限计的是 engine 身份而非物理节点，扩容会占用更多主机内存；socket 生命周期与请求完成跟踪不在本次改动内",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "只作用于 Mooncake Push/Pull 元数据与分区缓存的内部管理，不改用户 API 与配置",
+        "consist": "分区按 engine 快照构建，快照替换或淘汰时需保持既有请求的 map 存活；传输批按元数据快照身份分组",
+        "block": "不占 decode 计算步；扩容会增加主机内存占用，但未给占用量",
+        "engine_change": "改 vLLM-Ascend 内部缓存管理，9 files、+186/-68，无用户配置变化",
+        "active": "窗口内创建（created 2026-12-08T09:12:17Z，updated 2026-12-08T12:54:17Z，open、mergeable_state=blocked、5 commits）；证据为源码与本地用例，无硬件数字"
+      },
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/25135",
       "status": "候选",
       "flag": "新增"
     }
