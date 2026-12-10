@@ -1,5 +1,5 @@
 {
-  "date": "2026-12-09",
+  "date": "2026-12-10",
   "items": [
     {
       "line": "nvidia",
@@ -1640,6 +1640,204 @@
       "status": "可上生产"
     },
     {
+      "line": "nvidia",
+      "family": "draft",
+      "name": "vLLM · Qwen4Exp 上 MTP 草稿模型的临时词表分配（1.20 GiB 白占）",
+      "mechanism": "Qwen4Exp 的 MTP drafter 在构建时先建一份全词表 embed_tokens + lm_head（vocab 248,320 × hidden 2,048），随后 share_target_lm_head / maybe_share_target_embed 把它换成共享或量化后的权重；但分配动作已经发生，这 1.20 GiB 被计入 KV cache 尺寸预算，于是同样权重下可用 KV 变少、甚至模型根本起不来。修法是让草稿模型在构建阶段就确定最终用哪份词表与 lm head，不再建临时全词表。",
+      "engine": "vLLM",
+      "versions": "vLLM 0.35.0rc1.dev532+g36b0fd4d9（PR #72846，merged 2026-12-09T05:24:07Z）；Python 3.14.7；PyTorch 2.14.0+cu132；模型 Qwen4-35B-A3B（int4 AutoRound）",
+      "config": "24GB RTX 3090；Qwen4-35B-A3B int4 AutoRound + fp8 KV cache + MTP；--max-model-len 16384 / 32768；新增单测 tests/v1/spec_decode/test_qwen4_exp_mtp.py",
+      "gain": "KV 池从“起不来”变成 53,657 token（--max-model-len 16384）与 79,492 token（32768）：main 上 KV 只余 0.48–0.49 GiB，而实际需要 0.51 / 0.69 GiB，启动阶段就 OOM。精度 GSM8K 前 250 题 5-shot：main 962/1000 vs 本 PR 954/1000；配对差异 18 vs 10 题，McNemar p=0.19，同臂两次跑相差 4–9 题，说明在噪声内。吞吐与 TTFT/TPOT 未报（未查到）",
+      "cost": "省下的是 drafter 加载期一次性词表分配与常驻显存，不改变单 token 计算量；精度有轻微负向（-0.8 个百分点，但在噪声内）；未报吞吐（未查到）",
+      "pitfalls": {
+        "hit": "24GB 卡上 int4 AutoRound + fp8 KV + MTP 组合时，main 分支直接起不来：日志显示 KV cache 只剩 0.48 GiB（--max-model-len 16384）/ 0.49 GiB（32768），预算是 0.51 / 0.69 GiB，OOM 发生在启动阶段，与碎片无关。",
+        "fix": "合入 #72846 的词表分配修复（或让 MTP drafter 直接复用目标模型的 embed / lm head 权重而不先建全词表）；注意新单测在 base 分支上是 FAILED 的，要一并更新。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/vllm-project/vllm/pull/72846",
+      "status": "可上生产"
+    },
+    {
+      "line": "nvidia",
+      "family": "draft",
+      "name": "vLLM · DP dummy run 允许整条草稿链被跳过",
+      "mechanism": "DP 部署下引擎要做 dummy batch（空跑一次以对齐各 DP rank 的执行步数），原来的 dummy run 也要跑一遍完整 draft pass；只要有一个空闲 DP rank 的 dp_sync_state.skip_drafts 为 False 就会一票否决 skip_drafts，让所有活跃 rank 在没有任何真实请求时白跑一次草稿。现在 dummy run 可以显式传 allow_skip_drafts=True，并遵守跨 DP 同步状态里的 skip_drafts，从而在无真实请求时整条草稿链被跳过。默认仍是 False，startup 的 profile_run 与 profile_adaptive_verification 依旧会跑全 drafter。",
+      "engine": "vLLM",
+      "versions": "vLLM main（PR #69494，merged 2026-12-09T00:41:05Z）；GB200，驱动 580.173.02",
+      "config": "allow_skip_drafts=True（dummy run 路径）；测试 tests/v1/worker/test_gpu_model_runner_v2.py、tests/v1/spec_decode/test_dflash_profile.py、tests/v1/spec_decode/test_dynamic_sd.py",
+      "gain": "特性级修复，没有任何吞吐或延迟数字（未查到）：GB200 上上述三组单测通过。收益点是消除 DP 空闲 rank 触发的多余草稿 pass，而不是已量化的加速。",
+      "cost": "默认关闭，不改变正常推理路径；startup profiling 仍会跑全 drafter，profile 阶段不受益；未报吞吐（未查到）",
+      "pitfalls": {
+        "hit": "DP 部署空闲时，空闲 rank 的 dp_sync_state.skip_drafts 为 False 会否决 skip_drafts，使活跃 rank 在没有任何真实请求时也白跑一次 draft pass。",
+        "fix": "dummy run 显式传 allow_skip_drafts=True，并让它遵守跨 DP 的 skip_drafts 同步状态；默认仍是 False，需要在启动 / 预热路径上显式打开。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/vllm-project/vllm/pull/69494",
+      "status": "可上生产"
+    },
+    {
+      "line": "nvidia",
+      "family": "tree",
+      "name": "vLLM · ROCm 上 DeepSeek-V4.1 单调 decode 与 DSpark 草稿算子融合",
+      "mechanism": "在 ROCm（gfx942）后端给 DeepSeek-V4.1 打通单序列 decode 路径，并把 DSpark 草稿链上的若干小算子做融合（草稿侧 fp8 计算、单调 decode 的 kernel 选择），减少草稿与 decode 阶段的 kernel launch 与中间张量开销。",
+      "engine": "vLLM（ROCm 后端）",
+      "versions": "vLLM main（PR #72023，merged 2026-12-08T22:40:29Z）；ROCm gfx942，8 卡 TP4 / TP8；DSpark 合成 acceptance 3.51",
+      "config": "8 卡 ROCm，TP4 c1 / TP4 c2 / TP8 c1；KV cache 用 fp8_e4m3（本分支）与 CI vLLM 的 fp8_ds_mla（对照）；AgentX 3600s 回放；DSpark 合成 acceptance 3.51",
+      "gain": "interactivity tok/s/user p50：895.6 vs 766.9（TP4 c1，+16.8%）、893.4 vs 763.6（TP4 c2，+17.0%）、960.6 vs 812.0（TP8 c1，+18.3%）；ITL p50 1.117 vs 1.300、1.119 vs 1.310、1.041 vs 1.230 ms；输出 tok/s 198.9 vs 194.4、223.3 vs 231.3、200.6 vs 198.8（TP4 c2 反而低 3.4%）；TTFT 未缓存 prefill 32k/128k/256k/512k：0.342/1.382/2.874/6.268 s vs 0.362/1.465/3.043/6.599 s（快 5–6%）。作者注明每个点只跑一次，CI 侧数字取自 CI 节点而非同机对照。",
+      "cost": "收益集中在低并发（c1 / c2）的高交互场景，并发上去后输出 tok/s 优势消失甚至转负；每点只跑一次，没有方差与置信区间；未报显存与 draft 模型开销",
+      "pitfalls": {
+        "hit": "把单点收益当稳定结论会踩坑：作者自己标注每个配置只跑了一次，对照行取自 CI vLLM 节点而不是同机同批次；TP4 c2 的输出 tok/s 反而低于对照（223.3 vs 231.3）。",
+        "fix": "复现必须同机同批次跑两臂、每点多次取分布，并把并发拉到 c8 以上看收益是否翻转；低并发结论不要外推到高并发。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/vllm-project/vllm/pull/72023",
+      "status": "实验性"
+    },
+    {
+      "line": "nvidia",
+      "family": "eagle",
+      "name": "vLLM · AMD ultraquant 路径上打通 MTP verify 的 decode",
+      "mechanism": "在 AMD ultraquant（UQ）量化路径上补上 MTP 的 verify decode：MTP 草稿被目标模型批量验证时，验证阶段改走 decode 形态而非 prefill 形态的 kernel，使量化权重下也能吃到 MTP 加速。block 验证与 per-token split 两种切法都实现。",
+      "engine": "vLLM（AMD 后端，ultraquant）",
+      "versions": "vLLM main（PR #67327，merged 2026-12-09T01:10:09Z，head 6d8c1843）；AMD ultraquant 量化路径",
+      "config": "三臂对照 UQ prod FlyDSL / UQ MTP verify / FP8 MTP；k=5（greedy，16/16 prompts 输出一致）与 k=8（per-token split）；并发 c8 / c16 / c24 / c32 / c40",
+      "gain": "输出一致性：k=5 greedy 与旧 head 在 16/16 prompts 上一致，k=8 per-token split 与旧实现一致。精度均值：GPQA（7/8/9 三档）88.72 / 88.89 / 88.38，GSM8K 97.17 / 97.57 / 97.52（依次为 UQ prod FlyDSL / UQ MTP verify / FP8 MTP）；逐题正确数 GPQA 177/174/176 vs 175/176/177 vs 173/178/174，GSM8K 1,283/1,283/1,279 vs 1,288/1,286/1,287 vs 1,288/1,286/1,285。吞吐（c8→c40）：153.1/183.8/227.6/332.6/349.6 vs 154.5/186.8/241.8/387.9/392.3 vs 153.2/198.0/241.4/351.6/355.2 tok/s（UQ MTP verify 在 c32/c40 领先 +16.7%/+12.2%）；另一张延迟表首行 UQ prod FlyDSL 为 6.40/7.06/8.57/15.99/24.75（口径未查到）。c16 复测落在噪声内（约 420–428 vs 424–426 tok/s）。",
+      "cost": "只覆盖 AMD ultraquant 路径；MTP verify 要多算一轮草稿，k 越大额外显存与调度开销越高（未查到具体数值）；低并发（c16）收益在噪声内，要到 c32 以上才明显",
+      "pitfalls": {
+        "hit": "在低并发下量这条会得到“没有收益”的结论：c16 复测 420–428 vs 424–426 tok/s 属噪声内，收益要到 c32 / c40 才显形。",
+        "fix": "评测要拉到 c32 / c40 以上再对比；同时盯逐题正确数，UQ MTP verify 与 FP8 MTP 在 GPQA（175/176/177 对 173/178/174）和 GSM8K（1,288/1,286/1,287 对 1,288/1,286/1,285）上互有胜负，不是单向提升。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/vllm-project/vllm/pull/67327",
+      "status": "实验性"
+    },
+    {
+      "line": "nvidia",
+      "family": "eagle",
+      "name": "SGLang · EAGLE 草稿的 top-1 改由采样器的 argmax 取出",
+      "mechanism": "EAGLE draft top-1 之前用独立的 torch.argmax 或单独 kernel 取，再交给采样器；这里改成直接用采样器自带的 argmax（复用采样路径），省掉一次独立的 topk / argmax 调用与中间张量。entries 规模大时收益最明显，因为省掉的是 GPU 上的全表扫描。",
+      "engine": "SGLang",
+      "versions": "SGLang main（PR #51052，merged 2026-12-09T10:55:46Z）；VR200 与 GB300 两套硬件；测试 test_argmax.py 83 passed（1-gpu-5090 与 4-gpu-b200）、test_eagle_worker_v2_topk1_fastpath.py CPU 3 个用例",
+      "config": "微基准矩阵：rows ∈ {64,128,512} × entries ∈ {32000,128256,151936,248320} × dtype ∈ {fp32,bf16}；分别测 GPU 时间与 eager 每 call 微秒",
+      "gain": "每 call 微秒（GPU/eager 两列）：rows 64：VR200 20.8/21.2 → 4.5/8.4、GB300 26.7/26.8 → 5.6/18.2；rows 128：46.2/46.9 → 12.6/13.0、50.3/49.9 → 20.1/20.7；rows 512：144.6/145.4 → 51.0/51.4、120.9/120.9 → 72.0/72.3。GPU 时间整体降低 63–91%（VR200）与 40–92%（GB300）。",
+      "cost": "entries 少时反而更慢：JIT 调用比 torch.argmax 多花 2–4 µs 主机时间（GB300 约 10 µs），因此 2^23 条目以下仍走 torch.argmax；该区间 back-to-back eager 调用最多慢 +9%。收益只在大词表、多 rows 时出现。",
+      "pitfalls": {
+        "hit": "在小词表模型上套用这条会变慢：JIT 路径的固定开销 2–4 µs（GB300 约 10 µs）在 2^23 条目以下就吃掉全部收益，该区间 back-to-back eager 最多慢 +9%。",
+        "fix": "保留按 entries 规模自动选路的逻辑（2^23 以下走 torch.argmax）；复现时按 rows × entries 全矩阵测，不要只测大词表。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/sgl-project/sglang/pull/51052",
+      "status": "可上生产"
+    },
+    {
+      "line": "nvidia",
+      "family": "tree",
+      "name": "SGLang · Hopper 上 DSpark verify 支持 MXFP8 KV cache",
+      "mechanism": "在 Hopper（H200 / SM90）上让 DSpark 的 verify 阶段支持 MXFP8 量化 KV cache。MXFP8 global verify 的输出不再与 fp16 分支 bitwise 一致：tile / split 边界变化会改变 FP32 求和顺序以及 P 的 bf16 舍入；实现把 block 固定为 32 row 以保持 main 分支的 tile / split 划分。16-bit cache、decode、sliding 层与 SM120 保持原 launch 不变（与 main 同 SASS、输出 bit-identical）。",
+      "engine": "SGLang",
+      "versions": "SGLang main（PR #54660，merged 2026-12-09T10:14:15Z）；1×H200；Inkling-2-Mini（TP1）与 Inkling-2-Small；单测 test_inkling2_decode_partials_sm90.py 15 passed（1×H200）、test_inkling2_sm90.py 与 test_inkling2_rel_verify_mxfp8_sm120.py 4 passed",
+      "config": "--kv-cache-dtype mxfp8；--speculative-dspark-block-size 15；DSpark 投机解码；16-bit cache / decode / sliding 层与 SM120 各 20 个 launch 做 SASS 与输出一致性对比",
+      "gain": "accept length（server per token）：Mini 3.794 → 3.795（持平）、Small 16-token 3.768 → 3.731（-1.0%）；按启动序拆开：首个 start 接受长度低 0.6%、第二个 start 低 1.1%（多 start 场景草稿命中更差）。16-bit 路径 20 个 launch 与 main 同 SASS、输出 bit-identical。吞吐与 TTFT 未报（未查到）。",
+      "cost": "MXFP8 global verify 与 main 不是 bitwise 相等（tile / split 边界导致 FP32 求和顺序与 P 的 bf16 舍入变化），需要逐层回归核对；Small 16-token 接受长度倒退 1.0%，多 start 再退 0.6–1.1%",
+      "pitfalls": {
+        "hit": "直接用 MXFP8 global verify 对比 fp16 会发现输出不一致（不是 bug，是 tile / split 边界变化引起 FP32 求和顺序与 P 的 bf16 舍入差异）；另外 Small 模型 16-token 配置接受长度倒退 1.0%，多 start 场景再退 0.6–1.1%。",
+        "fix": "保持 block=32 row 以复刻 main 的 tile / split；数值一致性用逐层逐块比对而不是 bitwise 全等断言；多 start 部署要单独量接受长度。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/sgl-project/sglang/pull/54660",
+      "status": "实验性"
+    },
+    {
+      "line": "nvidia",
+      "family": "eagle",
+      "name": "SGLang · QSA 上 MTP 草稿 decode 行改为先保证有效（valid-first）",
+      "mechanism": "QSA（稀疏注意力）路径下 MTP 的草稿 decode 会往 row 池里取行；修复后取行顺序改成先给有效请求分配行，避免草稿 decode 抢占真实请求的行槽，使草稿与目标模型的注意力读到正确的 KV。",
+      "engine": "SGLang",
+      "versions": "SGLang main（PR #56455，merged 2026-12-09T00:09:34Z）；H200；Qwen4-35B-A3B-FP8",
+      "config": "cookbook 的 H200 MTP 配方 + --kv-cache-dtype fp8_e4m3；sgl-eval GSM8K 400 例，temperature 0",
+      "gain": "GSM8K 400 例（temperature 0）正确率：main 97.50% → 本 PR 98.25%（+0.75 个百分点）；MTP 平均接受长度 3.410 → 3.443。吞吐与延迟未报（未查到）。",
+      "cost": "只影响 QSA + MTP 的行分配顺序，不改模型计算；收益体现在正确率与接受长度上，吞吐收益未查到",
+      "pitfalls": {
+        "hit": "在 QSA + MTP 组合下，草稿 decode 与目标验证可能取到同一批行槽，导致注意力读到错误 KV，表现为 GSM8K 准确率偏低（97.50% vs 98.25%）与接受长度偏短（3.410 vs 3.443）。",
+        "fix": "合入 #56455 的 valid-first 行分配顺序；QSA + MTP 部署建议固定用 fp8_e4m3 KV，并用 temperature 0 的 GSM8K 400 例做回归基线。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/sgl-project/sglang/pull/56455",
+      "status": "实验性"
+    },
+    {
+      "line": "nvidia",
+      "family": "other",
+      "name": "SGLang · linear-attn 的 padding verify 条目不再占用真实请求的 scratch 行",
+      "mechanism": "request table 把行号按 1..size 派发，pool_size 是最后一个真实请求所在的行；但 verify kernel 对每个 index >= 0 都会写中间状态，padding 出来的 verify 条目因此可能覆写某个真实请求的 scratch 行。修复让 padding 条目落到无效行上，不碰真实请求行。",
+      "engine": "SGLang",
+      "versions": "SGLang main（PR #56015，merged 2026-12-08T21:04:33Z）；1×B300；PyTorch 2.14.1+cu130；Triton 3.8.0",
+      "config": "linear-attn（GDN / Mamba 类）模型 + 投机解码的 verify 路径；环境 1×B300 / torch 2.14.1+cu130 / Triton 3.8.0",
+      "gain": "未查到：这是正确性修复，本次窗口内没有取到对应的吞吐、接受长度或精度数字。",
+      "cost": "属于正确性修复，不额外占显存或算力；但需核对 padding 条目数与 row 池的对应关系，改错会退化成行泄漏",
+      "pitfalls": {
+        "hit": "linear-attn + 投机 verify 下，padding 出来的 verify 条目会写进真实请求的 scratch 行（行号 1..size 派发、pool_size 是最后一个真实行），造成跨请求状态污染。",
+        "fix": "让 padding 条目使用无效行（合入 #56015 的行分配修复）；调试时对照 request table 的行池尺寸与 pool_size 语义。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/sgl-project/sglang/pull/56015",
+      "status": "可上生产"
+    },
+    {
+      "line": "nvidia",
+      "family": "other",
+      "name": "vLLM · XPU 上 LiLiCorr 草稿的推理 buffer 统一在 post-load hook 里建",
+      "mechanism": "LiLiCorr 草稿在每次权重加载（真实加载、dummy 加载、weight-cache 命中）之后都要重新准备自己的推理 buffer；原先 buffer 的构建时机与加载路径耦合，权重更新时容易漏建。改到 post-load hook 里统一原地重建一次。",
+      "engine": "vLLM（XPU 后端）",
+      "versions": "vLLM main（PR #71425，merged 2026-12-09）；XPU 后端 + DSpark 草稿路径",
+      "config": "改动文件 vllm/models/deepseek_v4/xpu/dspark.py 等；单测 tests/v1/spec_decode/test_lilicorr.py 扩展",
+      "gain": "未查到：本次窗口内未取到对应的吞吐或接受率数字，只有单测层面的改动说明。",
+      "cost": "属于加载路径的健壮性修复，不改变推理期计算；XPU + DSpark 组合的收益数字未查到",
+      "pitfalls": {
+        "hit": "LiLiCorr 草稿的推理 buffer 在三种加载路径（真实 / dummy / weight-cache）之后都要存在，漏建会在权重更新后直接报错。",
+        "fix": "把 buffer 构建收敛到 post-load hook 内原地重建一次，并对三种加载路径分别覆盖单测。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/vllm-project/vllm/pull/71425",
+      "status": "实验性"
+    },
+    {
+      "line": "nvidia",
+      "family": "tree",
+      "name": "TensorRT-LLM · DSpark 投机解码与 guided decoding（约束解码）共存",
+      "mechanism": "llm_args 此前在开启 guided decoding 时会屏蔽 DSpark 的 rejection sampling（PARD、DFlash 等其它投机方法仍被屏蔽）。本 PR 放开 DSpark：draft block 先不带 grammar 采样，目标模型验证时再施加 grammar，验证结束后把 grammar matcher 回滚到已接受的前缀；覆盖 one-model 投机解码（drafter 跑在 target 的 forward 步内，含独立 drafter checkpoint），two-model 投机解码行为不变。同时把 host 侧 grammar mask 构造加速到不再让 GPU 空等。",
+      "engine": "TensorRT-LLM",
+      "versions": "TensorRT-LLM main（PR #22383，merged 2026-12-09T03:33:40Z，对应 TRTLLM-17905）；DSpark 是本 PR 唯一支持并测试的投机方法",
+      "config": "llm_args 开 guided decoding + DSpark 投机解码（含 use_rejection_sampling）；one-model（drafter 内嵌于 target forward，含独立 drafter checkpoint）与 two-model 两种形态",
+      "gain": "未查到：本次窗口内未取到 guided decoding + DSpark 的吞吐、接受率或精度数字，只有机制与代码层面的改动说明。",
+      "cost": "grammar mask 仍在 host 侧构造，作者称已优化到不会让 GPU 空转，但具体收益未查到；two-model 投机解码与 guided decoding 仍不支持，PARD / DFlash 仍被屏蔽",
+      "pitfalls": {
+        "hit": "开 guided decoding 时 llm_args 会屏蔽 DSpark 的 rejection sampling（连带 PARD、DFlash 等也一并被屏蔽），用户只能二选一。",
+        "fix": "按本 PR 的顺序改造：draft 不带 grammar 采样 → target 验证时施加 grammar → 验证后把 matcher 回滚到已接受前缀；two-model 形态仍需关闭 guided decoding。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/NVIDIA/TensorRT-LLM/pull/22383",
+      "status": "实验性"
+    },
+    {
+      "line": "nvidia",
+      "family": "ngram",
+      "name": "SGLang · FlashInfer 上为 Mamba2 层补 ReplaySSM 的投机 verify",
+      "mechanism": "Mamba2 / GDN 类线性注意力层的状态在投机解码里要随草稿 token 一起更新；这里在 FlashInfer 后端补上 ReplaySSM 路径的 verify 更新，让 ngram 草稿 + Mamba 状态更新的组合可以正确工作。",
+      "engine": "SGLang",
+      "versions": "SGLang main（PR #53205，merged 2026-12-08T23:59:45Z）；FlashInfer 后端；nemotron_h 模型族",
+      "config": "新增测试 test/registered/kernels/ops/attention/test_ngram_mamba_verify_update.py（7 passed）、test_gdn_lossless_verify.py（9 passed / 2 failed）；pipeline 并行服务场景未跑",
+      "gain": "未查到吞吐与接受率数字（未查到）；可查证的是测试结果：ngram-mamba verify 更新 7 个用例通过，GDN 无损 verify 9 通过 2 失败（test_bf16_state_pool，d=4 与 d=8），且这 2 个失败在改动前的 helper 上同样失败。pipeline 并行服务未跑。",
+      "cost": "特性级支持，未给性能矩阵；BF16 state pool（d=4 / d=8）仍失败，属于存量问题",
+      "pitfalls": {
+        "hit": "test_gdn_lossless_verify.py 里 test_bf16_state_pool（d=4 与 d=8）失败，BF16 状态池路径尚未修好；作者同时标注 pipeline 并行服务场景没有跑过。",
+        "fix": "先按现有 helper 跑基线确认失败是存量问题；要上 pipeline 并行服务必须自己补跑一遍。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/sgl-project/sglang/pull/53205",
+      "status": "实验性"
+    },
+    {
       "line": "ascend",
       "family": "other",
       "name": "vllm-ascend · 通用配置与 16 token 硬上限",
@@ -2556,8 +2754,26 @@
       "evidence": "B",
       "url": "https://github.com/vllm-project/vllm-ascend/pull/23980",
       "status": "实验性"
+    },
+    {
+      "line": "ascend",
+      "family": "ngram",
+      "name": "vLLM-Ascend · MRV2 上支持 suffix decoding（检索式草稿）",
+      "mechanism": "NPU 侧实现 suffix 投机解码：草稿不是模型生成，而是从“当前请求的 prompt 与已确认输出”加“共享的已完成响应语料”里检索续写（不检索其他在飞请求）。own-history 路线：在同一请求更早的位置找当前后缀的最长连续匹配，最多回溯 D 个 token，并列时取更靠后的出现，复制其后最多 K 个 token 作为候选草稿。跨请求路线：把最后 2 与 4 个 token 哈希进两个索引，各返回最多 8 个位置；hash 命中只是查找线索、不是匹配证明，必须用真实语料 token 校验，匹配向前扩展最多 D 个 token，去重位置后再读取续写，续写在响应边界处停止。之后做 prefix-consistent voting：对每个不同匹配长度 L，匹配至少 L 个 token 的候选对续写投票，逐位置取出现次数最多的 token（并列取最新），再只保留与所选前缀一致的候选；跨 L 比较用 score = 支持所选续写前缀的候选计数之和 / 初始候选数，同分取更长匹配。最后 own-history 候选与语料候选比长度，长者胜、同分取 own-history，最多 K 个 token；无匹配就不产生草稿。实现上是五个 Ascend Triton kernel（扫描请求历史、取回并投票、摄取完成响应、更新与清除接受记账），由上游 MRV2 的 SuffixSpeculator 经四个 launch adapter 注册到官方 Triton dispatcher，observer adapter 额外负责 clear kernel，目标模型负责验证草稿。",
+      "engine": "vLLM-Ascend（MRV2）",
+      "versions": "vLLM-Ascend main（PR #20854，merged 2026-12-09T03:18:59Z）；对应 RFC #20832 与上游 vLLM PR #60339，关联 #19394 / #20834；adaptive verification 依赖 #20789 提供的变长 query；Ascend A3（Ascend910_9362）与 A5，CANN 9.3.0（P257），Triton-Ascend 3.6.0.post2",
+      "config": "单卡 Qwen2.5-1.5B-Instruct E2E 覆盖 eager/同步、graph/异步、adaptive verification、串行语料复用与禁语料对照；A3 / A5 上 54 个算子用例加 25 组 draft-width 与 match-depth 边界组合；DeepSeek-V4-Flash 与 GLM-5.2 上端到端验证 adaptive verification；observer 微基准：单卡 A3，每次 64 请求 × 8 draft 位，5 轮预热加 30 轮配对测量并交替先后顺序",
+      "gain": "未查到端到端吞吐与接受率数字（未查到）：本次窗口内只取到兼容性与内核级结果——A3 与 A5 各通过 54 个算子用例与 25 组边界组合，单卡 Qwen2.5-1.5B-Instruct E2E 各路径通过。observer 加速比表格（上游 per-request atomic 对比本 PR 的 bucket reduction 加 marker clear）的数值未取到。",
+      "cost": "语料会把已完成响应喂回检索池，跨请求共享语料需要额外的存储与一致性管理；observer 改为 bucket reduction 会改写接受统计的写入方式（作者称可降低统计更新开销，数值未取到）；无端到端性能数字（未查到）",
+      "pitfalls": {
+        "hit": "上游 vLLM #60339 的四个 Triton kernel 不能直接搬上 A3：local_scan 与 ingest 编译失败（loop-carried mask 携带 masked indirect access，编译器无法 lower 间接 load）；finalize 在禁用语料时通过、启用语料时设备执行失败并抛 507035（vector core exception），K=1/4/8 均复现且失败指令未定位；只有 observe 与 CPU 参考一致（4 请求 K=4、128 请求 K=8 全部精确匹配）。",
+        "fix": "在 Ascend 侧重写这四个 kernel（vllm_ascend/ops/triton/spec_decode/），observer 用 bucket reduction 加 marker clear 实现；语料相关路径按 CANN 9.3.0 与 Triton-Ascend 3.6.0.post2 在 A3 / A5 上复测，不要假设上游 kernel 可直跑。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/20854",
+      "status": "实验性"
     }
   ],
   "version": "v1",
-  "generated_at": "2026-12-09T05:06:02+08:00"
+  "generated_at": "2026-12-10T16:10:55+08:00"
 }
