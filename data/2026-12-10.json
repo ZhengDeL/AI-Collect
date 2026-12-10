@@ -1,0 +1,1746 @@
+{
+  "date": "2026-12-10",
+  "generated_at": "2026-12-10T16:08:06+08:00",
+  "items": [
+    {
+      "source": "昇腾",
+      "title": "torch_npu 文档变更：gelu approximate 限制按产品拆分，A2/A3 静默回退、950 支持 erf 精确式",
+      "url": "https://github.com/Ascend/pytorch/commit/abdb40b22e338f327f0fb8d1aa423ac6c7dc874c",
+      "time": "2026-12-09",
+      "points": [
+        "问题：此前 gelu 的 approximate 限制不区分芯片代际，A2/A3 与 950 行为不一致，容易被当成精度 bug 排查半天。",
+        "做法：把限制按产品写进文档——A2/A3 静默回退到近似实现，950 走 erf 精确式。",
+        "落地：我们的 A3（D01）与 A2（D02）跑同一份 golden 时必须按近似口径设容差，不能直接套 950 的 erf 结论。"
+      ],
+      "verdict": "值得",
+      "credibility": "官方",
+      "tags": [
+        "CANN",
+        "可复用",
+        "需复现"
+      ],
+      "id": "20261210-001"
+    },
+    {
+      "source": "昇腾",
+      "title": "torch_npu inductor 新增 TE combo kernel 同形归约成员，tile 由公式推导",
+      "url": "https://github.com/Ascend/pytorch/commit/45245c5e36068a3deef58ec8c2b87609de695db5",
+      "time": "2026-12-09",
+      "points": [
+        "问题：TE 组合核缺同形（same-shape）归约成员，小算子类归约要另走路径。",
+        "做法：为 TE combo kernels 增加 same-shape reduction members，tile 尺寸由公式推导而非手写。",
+        "效果：扩展 torch_npu 编译期可融合的算子覆盖面，理论上可减少小算子拆分带来的额外 kernel，收益待实测。"
+      ],
+      "verdict": "观察",
+      "credibility": "官方",
+      "tags": [
+        "CANN",
+        "算子融合",
+        "可复用",
+        "需复现"
+      ],
+      "id": "20261210-002"
+    },
+    {
+      "source": "昇腾",
+      "title": "torch_npu 修复对称内存竞态：异步 barrier 之后立即释放对称内存会被误用",
+      "url": "https://github.com/Ascend/pytorch/commit/57e1ae0c80d030f929b9365bec608224649c2e13",
+      "time": "2026-12-09",
+      "points": [
+        "问题：异步 barrier 之后立刻释放对称内存会触发竞态，释放后仍可能被访问。",
+        "做法：修复释放时序，并补充对称内存使用文档。",
+        "效果：降低多卡训练/通信路径上的偶发崩溃风险，属稳定性修复而非性能优化。"
+      ],
+      "verdict": "观察",
+      "credibility": "官方",
+      "tags": [
+        "CANN",
+        "通信优化",
+        "并行策略"
+      ],
+      "id": "20261210-003"
+    },
+    {
+      "source": "英伟达",
+      "title": "flashinfer v0.7.8rc1：batch-invariant FP8-block MoE 后端扩展到 DeepSeek FP8，firefly NVFP4 MoE 支持 SM107（Rubin）",
+      "url": "https://github.com/flashinfer-ai/flashinfer/releases/tag/v0.7.8rc1",
+      "time": "2026-12-09",
+      "points": [
+        "问题：batch-invariant FP8 block 量化 MoE 后端此前覆盖不全，DeepSeek FP8 权重下用不了。",
+        "做法：统一 MoELayer 的 batch-invariant FP8-block 后端新增 BatchInvariantFp8BlockConfig 支持 DeepSeek FP8；firefly NVFP4 MoE 后端新增 SM107（Rubin）支持。",
+        "效果：确定性 FP8 MoE 可覆盖 DeepSeek 系模型；本次为预发布版本，附带 1.8GB 预编译 cubin wheel（发布首日下载 23 次）。"
+      ],
+      "verdict": "值得",
+      "credibility": "官方",
+      "tags": [
+        "CUDA",
+        "量化",
+        "MoE",
+        "推理",
+        "Release Notes"
+      ],
+      "id": "20261210-004"
+    },
+    {
+      "source": "英伟达",
+      "title": "cuDNN Frontend 1.35.0.dev89398018 夜版发布（NVIDIA 内部 CI 自动构建）",
+      "url": "https://github.com/NVIDIA/cudnn-frontend/releases/tag/v1.35.0.dev89398018",
+      "time": "2026-12-09",
+      "points": [
+        "性质：cuDNN Frontend 每晚由 NVIDIA 内部 CI 出 dev 版，只保留最近 14 个 tag，旧 tag 会被删除。",
+        "内容：1.35.0.dev89398018（pipeline 89398018，develop 分支 GitLab 45c09c4f5bd2 / GitHub a72d982a8725）。",
+        "落地：官方明确标注非支持版本、不可 pin 生产，只在需要新版 cuDNN 原语做实验时跟踪。"
+      ],
+      "verdict": "观察",
+      "credibility": "官方",
+      "tags": [
+        "CUDA",
+        "Release Notes"
+      ],
+      "id": "20261210-005"
+    },
+    {
+      "source": "其他",
+      "title": "arXiv 2612.15224 DModel：混合并行基座训练里统一调度通信与访存",
+      "url": "https://arxiv.org/abs/2612.15224",
+      "time": "2026-12-10",
+      "points": [
+        "问题：MoE、多种注意力、百万 token 上下文混在一起训练时，通信暴露会拖住计算，而重叠集合通信又会和计算抢 SM。",
+        "做法：FSDP2 + 无 SM 占用的 all-gather 预取 + 低 SM 多缓冲 reduce-scatter（统一内存池），专家并行流水线化并做 megakernel，上下文并行做成依赖感知异步，再加争用感知 offload。",
+        "效果：面向集群吞吐的训练框架新方案，通信-计算解耦思路可借用到我们训练侧；数字均为论文自述。"
+      ],
+      "verdict": "观察",
+      "credibility": "论文",
+      "tags": [
+        "论文",
+        "训练",
+        "并行策略",
+        "通信优化",
+        "需复现"
+      ],
+      "id": "20261210-006"
+    },
+    {
+      "source": "其他",
+      "title": "arXiv 2612.15161 Expert Tiering：188GB MoE 模型跑在 128GB 统一内存 GPU 工作站上",
+      "url": "https://arxiv.org/abs/2612.15161",
+      "time": "2026-12-09",
+      "points": [
+        "问题：Qwen3.8-Flash-Next 的 188GB 8bit MoE 超出 DGX Spark 的 128GB 统一内存；每 token 只用少数专家，从 SSD 取专家会让 GPU 空转，且 CPU/GPU 抢同一 DRAM 带宽、专家的第二份拷贝会挤掉别的专家。",
+        "做法：Strata 引擎做单副本专家分层——解码时每个缓存专家只占 DRAM 一处，GPU 计算常驻专家的同时用无缓冲读把缺失专家从 SSD 读进注册主机槽由 GPU 原地读，并提前一层做路由预测预读。",
+        "效果：60% 专家常驻加多 token 预测下实现 188GB 模型在 128GB 机器上跑（作者自测），对我们专家分层/按需换入的 MoE 路线有直接参考。"
+      ],
+      "verdict": "值得",
+      "credibility": "论文",
+      "tags": [
+        "论文",
+        "MoE",
+        "推理",
+        "业界调优",
+        "可复用",
+        "需复现"
+      ],
+      "id": "20261210-007"
+    },
+    {
+      "source": "其他",
+      "title": "arXiv 2612.15016 MintZero：多 LoRA 并发训练改异步，跨 GPU 集合通信被取消",
+      "url": "https://arxiv.org/abs/2612.15016",
+      "time": "2026-12-09",
+      "points": [
+        "问题：多租户多 LoRA 微调在 GPU 上被在线负载拖住——PP 末期重词表投影留气泡、序列长度不齐，切分式数据并行又让快卡在层边界空等。",
+        "做法：利用主干冻结、适配器互相独立的前提，每卡计算时直接从对端读主干分片（对端不必参与），每个 microbatch 后把紧凑适配器梯度卸载到主机共享内存，任意空闲卡可接手。",
+        "效果：跨 GPU 集合通信被消除，论文自报吞吐提升；对我们多租户 LoRA 服务与训练有可复用做法。"
+      ],
+      "verdict": "观察",
+      "credibility": "论文",
+      "tags": [
+        "论文",
+        "训练",
+        "并行策略",
+        "通信优化",
+        "可复用",
+        "需复现"
+      ],
+      "id": "20261210-008"
+    },
+    {
+      "source": "其他",
+      "title": "arXiv 2612.14951 CONVA：用 SmartNIC 做可组合组网的 NVMe 对象存储访问",
+      "url": "https://arxiv.org/abs/2612.14951",
+      "time": "2026-12-09",
+      "points": [
+        "问题：MoE 推理、体视频流把海量对象放 NVMe SSD，需要把网络级对象请求翻成 SSD 操作；常规做法（含 DPDK/SPDK）仍要 CPU 参与请求处理与存储管理。",
+        "做法：CONVA 用 SmartNIC 在网卡侧完成请求翻译与 NVMe 编排，做成可组合组网的对象存储。",
+        "效果：把 CPU 从细粒度远程对象访问路径上摘出去，与我们 KV/权重分层卸载的存储侧可对照；数字为论文自述。"
+      ],
+      "verdict": "观察",
+      "credibility": "论文",
+      "tags": [
+        "论文",
+        "推理",
+        "通信优化",
+        "业界调优",
+        "需复现"
+      ],
+      "id": "20261210-009"
+    },
+    {
+      "source": "其他",
+      "title": "arXiv 2612.15332：用 GPU 级遥测做 AI 机房分钟级功率与散热负载预测",
+      "url": "https://arxiv.org/abs/2612.15332",
+      "time": "2026-12-10",
+      "points": [
+        "问题：机房分钟级功率需求预测直接决定冷却系统运行与电网协调，但缺可用信号源。",
+        "做法：用 MIT Supercloud 数据集的 GPU 级遥测，作者称聚合 GPU 功率 5 分钟变化的平方中 88% 来自在跑任务内部的波动，据此建模预测。",
+        "效果：把推理任务抖动与机房功率曲线打通，对我们推理集群扩缩容与供电规划有参考价值。"
+      ],
+      "verdict": "观察",
+      "credibility": "论文",
+      "tags": [
+        "论文",
+        "实测",
+        "推理",
+        "行业动向"
+      ],
+      "id": "20261210-010"
+    },
+    {
+      "source": "其他",
+      "title": "arXiv 2612.15249 HarnessWorld：用世界模型预判 agent harness 改动的收益",
+      "url": "https://arxiv.org/abs/2612.15249",
+      "time": "2026-12-10",
+      "points": [
+        "问题：递归自我改进要反复试 harness 改动，每次都要模型调用与环境交互，成本高；单步打分会低估为后续铺路的改动，固定模型随状态分布漂移会掉精度。",
+        "做法：把 harness 改动建模成状态转移，联合预测 agent 行为与任务表现；多步前瞻时按预测的后继状态提后续改动并按加权任务分排序路径，且只评估第一次改动。",
+        "效果：给改 harness 这类工程动作一个离线先验评估器，对我们调自己的 DSH/Agent 配置有参考价值。"
+      ],
+      "verdict": "观察",
+      "credibility": "论文",
+      "tags": [
+        "论文",
+        "Agent",
+        "评测"
+      ],
+      "id": "20261210-011"
+    },
+    {
+      "source": "其他",
+      "title": "arXiv 2612.15109 Poppins：用无损压缩做 serverless LLM 冷启动加速",
+      "url": "https://arxiv.org/abs/2612.15109",
+      "time": "2026-12-09",
+      "points": [
+        "问题：serverless LLM 冷启动的权重加载阶段被物理 I/O 带宽卡死，模型越大冷启越慢。",
+        "做法：观察到 LLM 权重在现代无损压缩下体积可大幅下降、GPU 高吞吐解压能把少传字节直接换成更快加载，据此做以无损压缩为核心的加载系统，引入页对齐的 split-plane checkpoint 格式与多层加载流水线。",
+        "效果：对冷启受 I/O 带宽限制的场景（我们按需拉起实例的调度）可借鉴；数字为论文自报。"
+      ],
+      "verdict": "观察",
+      "credibility": "论文",
+      "tags": [
+        "论文",
+        "推理",
+        "业界调优",
+        "可复用",
+        "需复现"
+      ],
+      "id": "20261210-012"
+    },
+    {
+      "source": "其他",
+      "title": "arXiv 2612.15055：激活查表何时真能加速可验证推理（BitZ，Atlas 上 1.13x）",
+      "url": "https://arxiv.org/abs/2612.15055",
+      "time": "2026-12-09",
+      "points": [
+        "问题：可验证 Transformer 用激活查表省算术，但地址构造与越界重试的开销可能反噬收益。",
+        "做法：把投影 rescale 与地址生成融合、精确查表配有限样本的文档级风险校准，并在完整证明里拆出地址认证、文档级回退、tensor padding 三项成本。",
+        "效果：32768 维 GPT-Neo 激活上精确 GELU 查表（推导并认证地址）给出 1.85x warm BitZ 加速；Stories15M 128 token 下融合保留未融合的 15-bit SiLU logits，相对原生 Atlas 有 1.12x 首请求、1.13x warm 提升（作者自测）。"
+      ],
+      "verdict": "值得",
+      "credibility": "论文",
+      "tags": [
+        "论文",
+        "CANN",
+        "推理",
+        "业界调优",
+        "需复现"
+      ],
+      "id": "20261210-013"
+    },
+    {
+      "source": "其他",
+      "title": "AWS 官方博客：Odyssey 实时世界模型推理迁到 EC2 P6-B200，Blackwell 对 Hopper 加速比从 1.6x 提到 2.1x",
+      "url": "https://aws.amazon.com/blogs/machine-learning/odysseys-path-to-real-time-world-model-inference-on-amazon-ec2-p6-b200/",
+      "time": "2026-12-09",
+      "points": [
+        "问题：世界模型推理是实时产品约束，延迟直接就是产品指标。",
+        "做法：Odyssey 与 AWS 前线部署工程团队合作，把实时世界模型推理从 H100 迁到 B200（P6-B200 实例），并改造实现把 Blackwell 的加速兑现出来。",
+        "效果：Blackwell 相对 Hopper 的加速比从 1.6x 提升到 2.1x——注意这是改造后的口径，不是裸芯片对比，对我们 B200 侧调优有参考。"
+      ],
+      "verdict": "观察",
+      "credibility": "官方",
+      "tags": [
+        "官方博客",
+        "推理",
+        "AI",
+        "业界调优"
+      ],
+      "id": "20261210-014"
+    },
+    {
+      "source": "其他",
+      "title": "llama.cpp b13119：OpenVINO 后端补 NPU embeddings，修 GPU GDN 与 gemma-3",
+      "url": "https://github.com/ggml-org/llama.cpp/releases/tag/b13119",
+      "time": "2026-12-09",
+      "points": [
+        "问题：OpenVINO 路径缺 NPU embeddings 支持，GPU GDN 与 gemma-3 行为有偏差。",
+        "做法：本次 nightly 补上 OpenVINO 的 NPU embeddings，并修 GPU GDN 与 gemma-3 相关问题（另含 CI 修复）。",
+        "效果：边缘与异构部署可用性改进，对我们昇腾侧的参考价值有限，可看其 OpenVINO 适配写法。"
+      ],
+      "verdict": "观察",
+      "credibility": "官方",
+      "tags": [
+        "开源",
+        "推理",
+        "Release Notes"
+      ],
+      "id": "20261210-015"
+    },
+    {
+      "source": "其他",
+      "title": "llama.cpp b13137：Vulkan/RADV 在 RDNA3 上禁用 CM1 MMQ magic bias",
+      "url": "https://github.com/ggml-org/llama.cpp/releases/tag/b13137",
+      "time": "2026-12-09",
+      "points": [
+        "问题：RADV 在 RDNA3 上开启 magic bias 会影响 CM1 MMQ 路径的数值行为。",
+        "做法：在 Vulkan 后端针对 RDNA3 关掉该 magic bias。",
+        "效果：修掉 AMD RDNA3 上的数值不确定性，我们英伟达侧无直接影响。"
+      ],
+      "verdict": "观察",
+      "credibility": "官方",
+      "tags": [
+        "开源",
+        "Release Notes",
+        "量化"
+      ],
+      "id": "20261210-016"
+    },
+    {
+      "source": "其他",
+      "title": "量子位：太初元碁在 MEET2027 谈 AI4S 升温下传统超算与智算深度融合",
+      "url": "https://www.qbitai.com/2026/12/516191.html",
+      "time": "2026-12-09",
+      "points": [
+        "事件：太初元碁在 MEET2027 表示 AI for Science 升温，传统超算与智算需要深度融合。",
+        "要点：属厂商在行业会议上的公开表态，报道未给出具体方案与交付数字。",
+        "落地：可作我们超算+智算混合资源池规划的趋势信号，不作方案依据。"
+      ],
+      "verdict": "观察",
+      "credibility": "二手",
+      "tags": [
+        "行业动向",
+        "公告"
+      ],
+      "id": "20261210-017"
+    },
+    {
+      "source": "其他",
+      "title": "量子位：中国信通院公布全球大模型测试结果，前十仅 MiniMax M4 为国内模型",
+      "url": "https://www.qbitai.com/2026/12/516148.html",
+      "time": "2026-12-09",
+      "points": [
+        "事件：信通院发布全球大模型评测结果，榜单前十中只有 MiniMax M4 是国内模型（同源另有 516144 报道同一件事）。",
+        "要点：榜单口径与测试集未在报道里展开，需回查信通院原始报告。",
+        "落地：可用于外部对标观察，不作结论。"
+      ],
+      "verdict": "观察",
+      "credibility": "二手",
+      "tags": [
+        "评测",
+        "榜单",
+        "行业动向"
+      ],
+      "id": "20261210-018"
+    },
+    {
+      "id": "20261210-019",
+      "source": "快讯",
+      "title": "OpenAI 首份行业研究：量化 ChatGPT/Codex 单次查询的耗水、耗电与碳排放",
+      "url": "https://openai.com/index/how-much-water-and-electricity-does-ai-use",
+      "time": "2026-12-09",
+      "points": [
+        "OpenAI 官方博客 12-09 发布（RSS Wed, 09 Dec 2026 09:00 GMT＝北京 17:00，窗内），基于 2026 年 7 月真实请求与数据中心记录估算单次查询资源消耗。",
+        "正文按中位/均值/P90 三档分别报数（如中位 0.15 g CO₂ 当量），强调不同研究口径差异大、各中位值不可直接相加。",
+        "首次由厂商给出可核对的能耗/水耗口径，对机房选址与推理成本评估有参考价值；数字为厂商自测。"
+      ],
+      "verdict": "值得",
+      "credibility": "官方（OpenAI 官方博客，RSS pubDate 2026-12-09 09:00 GMT）",
+      "tags": [
+        "AI",
+        "官方博客",
+        "行业动向"
+      ]
+    },
+    {
+      "id": "20261210-020",
+      "source": "快讯",
+      "title": "Hugging Face 开源 recall-eval：测 coding agent 记忆工具能否找回历史答案（676 问/3 语种）",
+      "url": "https://huggingface.co/blog/recall-eval",
+      "time": "2026-12-09",
+      "points": [
+        "HF 官方博客 12-09 发布（datePublished 2026-12-09T00:00Z＝北京 08:00，窗内），指出 LongMemEval 基于聊天记录、不适合以工具调用为主的 coding agent 会话。",
+        "huggingface/recall-eval 含 676 个问题、6 组、英/中/葡三语，附标准会话 trace（Parquet）、消息级 ground truth、零依赖 scorer 与基线记忆工具。",
+        "补上 agent 记忆的标准化评测缺口；可用来横评团队自己的记忆方案，分数只作信号。"
+      ],
+      "verdict": "值得",
+      "credibility": "官方（Hugging Face 官方博客，Published December 9, 2026）",
+      "tags": [
+        "AI",
+        "评测",
+        "Agent",
+        "开源"
+      ]
+    },
+    {
+      "id": "20261210-021",
+      "source": "快讯",
+      "title": "IBM 开源 CUGA：事件驱动（CRON/PUSH/POLL）自唤醒 agent，无需提示即向 Discord 汇报",
+      "url": "https://huggingface.co/blog/ibm-research/cuga-agents-that-wake-up",
+      "time": "2026-12-10",
+      "points": [
+        "IBM Research 在 HF 博客 12-09 发文（datePublished 2026-12-09T17:04Z＝北京 12-10 01:04，窗内），讲让 agent 由信号而非提示启动。",
+        "CUGA 是开源通用 agent harness，支持 OpenAPI/MCP/LangChain 工具、策略、子 agent，事件源含 42 种内置 PUSH 触发器、CRON 与 POLL；示例 GitHub Watcher 只读 GitHub、定时/新 issue 30 分钟内推 Discord。",
+        "自唤醒＋只读＋可审计的多人协作 agent 范式，与团队日常自动化场景接近；曾登 AppWorld/WebArena 第一仅为背景。"
+      ],
+      "verdict": "值得",
+      "credibility": "官方（IBM Research 官方博客，datePublished 2026-12-09T17:04Z）",
+      "tags": [
+        "AI",
+        "Agent",
+        "开源"
+      ]
+    },
+    {
+      "id": "20261210-022",
+      "source": "快讯",
+      "title": "Show HN：YourAppSpace Entity MCP——给 coding agent 的结构化后端＋可视化 Schema/RLS·FLS",
+      "url": "https://github.com/yourappspace/yourappspace-mcp",
+      "time": "2026-12-09",
+      "points": [
+        "Show HN 12-09 22:05（北京，窗内）上榜；官方 MCP server 面向 Claude Code/Cursor/Codex CLI/JetBrains AI。",
+        "主打不给 LLM 裸 SQL：通过 MCP 建表加字段写行后即时出现在可视化 Schema 设计器与类表格 Data Grid，支持 Excel/CSV 导出与行/字段级安全。",
+        "把最小权限与可审查 UI 内建进 agent 数据访问，值得作为内部工具后端选型参考；仓库 2 star，早期项目。"
+      ],
+      "verdict": "观察",
+      "credibility": "社区（Show HN 2026-12-09 上榜＋GitHub 开源仓库 README）",
+      "tags": [
+        "AI",
+        "Agent",
+        "开源"
+      ]
+    },
+    {
+      "id": "20261210-023",
+      "source": "快讯",
+      "title": "Nous Research 开源 Hermes Agent：自带记忆与自动生成技能、跨 Telegram/Discord/CLI 的单 agent",
+      "url": "https://hermesagent.com",
+      "time": "2026-12-09",
+      "points": [
+        "HN 12-09 10:02（北京，窗内）上榜；官网称是 Nous Research 官方开源 agent，Mac/Windows/Linux 可装。",
+        "主打自我改进：学习用户项目、自动生成技能、跨会话记住问题的解法；一个 agent 一个记忆覆盖多个聊天/命令行平台。",
+        "开源、跨端、带记忆的个人 agent 形态值得观察；能力表述来自官网，未独立复现。"
+      ],
+      "verdict": "观察",
+      "credibility": "官方（Nous Research 官网 hermesagent.com）",
+      "tags": [
+        "AI",
+        "Agent",
+        "开源"
+      ]
+    },
+    {
+      "id": "20261210-024",
+      "source": "快讯",
+      "title": "Show HN：Taiji OS——用双向 Unix 管道与 job budget 给 AI agent 的轻量 Rust OS",
+      "url": "https://taiji-os.huggingai.cn/",
+      "time": "2026-12-10",
+      "points": [
+        "Show HN 12-10 00:59（北京，窗内）上榜；定位为面向 AI agent 的轻量 Rust 操作系统。",
+        "核心是双向 Unix 管道：下游工具读到 BLOCK 可反向向上游请求定义，管道可缓冲 512 字节；配套 job budget 控制任务开销。",
+        "把 agent 间的协作约束下沉到 OS 层是个新角度，可作概念观察；项目早期、无第三方验证。"
+      ],
+      "verdict": "观察",
+      "credibility": "社区（Show HN 2026-12-10 上榜＋项目官网说明）",
+      "tags": [
+        "AI",
+        "Agent",
+        "开源"
+      ]
+    },
+    {
+      "id": "20261210-025",
+      "source": "快讯",
+      "title": "Show HN：CoMemor——本地优先开源的 coding agent 共享记忆，修一次所有 agent 都记住",
+      "url": "https://comemor.tech/",
+      "time": "2026-12-09",
+      "points": [
+        "Show HN 12-09 12:54（北京，窗内）上榜；官网称 v1.1.5 已上 npm，提供统一 CLI 与 Memory Console 面板。",
+        "解决同一仓库问题被多个 agent 反复重查重修、重复烧 token 的问题；本地优先、开源，npx comemor 起步。",
+        "与团队多 agent 复用经验的方向吻合，值得观察其记忆格式与冲突处理；效果为项目自述。"
+      ],
+      "verdict": "观察",
+      "credibility": "社区（Show HN 2026-12-09 上榜＋官网/npm 说明）",
+      "tags": [
+        "AI",
+        "Agent",
+        "开源"
+      ]
+    },
+    {
+      "id": "20261210-026",
+      "source": "快讯",
+      "title": "Show HN：Quixotic——纯 Java 进程内原生跑 LLM/视觉/语音模型的开源引擎 jinfer",
+      "url": "https://qxotic.ai/",
+      "time": "2026-12-09",
+      "points": [
+        "HN 12-09 21:11（北京，窗内）上榜；开源引擎 jinfer 已上 Maven Central，主打在普通 Java 应用里原生速度推理。",
+        "官网给出示例：Java 代码用 JinferChatModel.builder() 加载 GGUF 模型（如 LiquidAI/LFM2.5-350M-Q8_0）直接调用。",
+        "补齐 JVM 生态的本地推理入口，值得观察其模型覆盖与性能；示例仅小模型，能力为项目自述。"
+      ],
+      "verdict": "观察",
+      "credibility": "社区（Show HN 2026-12-09 上榜＋官网示例）",
+      "tags": [
+        "AI",
+        "开源",
+        "推理"
+      ]
+    },
+    {
+      "id": "20261210-027",
+      "source": "快讯",
+      "title": "fast.ai：50 年问题发现研究指出当前 AI 训练 trajectory 走反了方向（NeurIPS 主旨）",
+      "url": "https://www.fast.ai/posts/2026-12-09-problem-finding/",
+      "time": "2026-12-09",
+      "points": [
+        "fast.ai 12-09 发文（HN 当日 19:01 上榜，窗内），基于 NeurIPS 教育track 特邀主旨，上篇讲问题发现、下篇讲幸福感。",
+        "核心论据：解决难题最难的是找到并界定问题；心理学/分子生物/工业设计的经典研究都显示问题空间与解空间共同演化，而当前 AI 在既定子空间里高置信度优化、把探索性工作过滤掉了。",
+        "对 Agent 的任务设定与评测设计有启发；属观点文章，不作结论。"
+      ],
+      "verdict": "观察",
+      "credibility": "官方（fast.ai 官方博客，NeurIPS 特邀主旨整理）",
+      "tags": [
+        "AI",
+        "行业动向"
+      ]
+    },
+    {
+      "id": "20261210-028",
+      "source": "快讯",
+      "title": "Brave Search 上线子域名过滤，让用户更细粒度控制搜索里的 AI 体验",
+      "url": "https://brave.com/blog/search-subdomains/",
+      "time": "2026-12-09",
+      "points": [
+        "Brave 官方博客 12-09 发文（HN 当日 18:33 上榜，窗内），更新搜索的子域名控制能力。",
+        "方向是让用户自行调节结果中 AI 生成内容/AI 功能的呈现与来源范围，而非一刀切。",
+        "搜索侧对 AI 内容给出用户可控开关是产品趋势信号；功能细节以官方博客为准。"
+      ],
+      "verdict": "观察",
+      "credibility": "官方（Brave 官方博客，HN 2026-12-09 上榜）",
+      "tags": [
+        "AI",
+        "行业动向"
+      ]
+    },
+    {
+      "id": "20261210-029",
+      "source": "快讯",
+      "title": "Bruce Schneier：AI 在密码学上的突破既是风险也是机会",
+      "url": "https://www.schneier.com/blog/archives/2026/12/ais-cryptography-breakthroughs-present-a-danger-and-an-opportunity.html",
+      "time": "2026-12-09",
+      "points": [
+        "安全学者 Schneier 12-09 发评论（HN 当日 21:38 上榜，窗内），延续 12 月初 OpenAI/Anthropic 后量子密码联合声明的讨论。",
+        "论点为 AI 对密码学的推进会同时削弱现有防御并带来新防护手段，需要提前迁移。",
+        "属专家观点、非新发布；作为密码迁移与后量子议题的跟踪线索，不作定论。"
+      ],
+      "verdict": "观察",
+      "credibility": "二手（Bruce Schneier 个人博客评论，HN 2026-12-09 上榜）",
+      "tags": [
+        "AI",
+        "行业动向"
+      ]
+    },
+    {
+      "id": "20261210-030",
+      "source": "快讯",
+      "title": "AMD Ryzen Halo 128GB 本地大模型实测：大内存核显跑 AI 并不差",
+      "url": "https://hyperkube.org/blog/the-amd-ryzen-halo-ai-128gb-doesn-t-suck",
+      "time": "2026-12-09",
+      "points": [
+        "实测博客 12-09 HN 上榜（08:56，窗内），针对 AMD Ryzen AI Max（Strix Halo）128GB 统一内存机型跑本地 LLM。",
+        "结论是大内存＋核显组合在本地推理可用性上超出预期，重点在大上下文/大模型装载能力。",
+        "个人实测、样本单一，只作端侧硬件信号；与团队 NPU 路线无直接可比性。"
+      ],
+      "verdict": "观察",
+      "credibility": "实测（hyperkube.org 个人实测博客，HN 2026-12-09 上榜）",
+      "tags": [
+        "AI",
+        "实测",
+        "推理"
+      ]
+    },
+    {
+      "id": "20261210-031",
+      "source": "快讯",
+      "title": "Reuters/Ipsos 民调：美国人对黄仁勋好感下降、对 AI Overall 持怀疑态度",
+      "url": "https://www.reuters.com/world/americans-sour-nvidia-ceo-huang-skeptical-ai-reutersipsos-poll-finds-2026-12-09/",
+      "time": "2026-12-09",
+      "points": [
+        "Reuters 12-09 报道（HN 当日 22:33 上榜，窗内）引 Ipsos 民调，显示对英伟达 CEO 的好感度下滑。",
+        "同一民调显示公众对 AI 整体更趋怀疑，涉及就业、能耗与信任等议题。",
+        "属行业舆情信号，影响厂商公众叙事与监管氛围；数据以 Reuters 原文为准。"
+      ],
+      "verdict": "观察",
+      "credibility": "二手（Reuters/Ipsos 民调报道，HN 2026-12-09 上榜）",
+      "tags": [
+        "AI",
+        "行业动向"
+      ]
+    },
+    {
+      "id": "20261210-032",
+      "source": "快讯",
+      "title": "微软总裁称 AI 模型用人类看不懂的「神经语言」交流，引发安全与可解释性讨论",
+      "url": "https://www.axios.com/2026/12/08/neuralese-ai-agents-language-msft",
+      "time": "2026-12-09",
+      "points": [
+        "Axios 12-09 报道（HN 当日 06:28 上榜，窗内），转述微软总裁 Brad Smith 关于模型间以人类不可读的「neuralese」交流的说法。",
+        "议题指向多 agent 系统的可解释性与监控盲区——若通信不透明，人类监督难以覆盖。",
+        "为高管言论的二手转述，非论文结论；作为 agent 可解释性议题的跟踪线索。"
+      ],
+      "verdict": "观察",
+      "credibility": "二手（Axios 转述微软高管言论，HN 2026-12-09 上榜）",
+      "tags": [
+        "AI",
+        "Agent",
+        "行业动向"
+      ]
+    },
+    {
+      "source": "昇腾",
+      "title": "vllm-ascend #25464：在 Ascend 910C(A3) 上把 QFA INT8 KV 写入融合成单 kernel（作者自测含量化在内 device kernel time ↓32.4%@16 token / ↓44.9%@16384 token）",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/25464",
+      "time": "2026-12-10",
+      "points": [
+        "是什么：vllm-ascend 新增 QFA（量化感知注意力）在 A3 上的 INT8 KV 写入融合路径——一次 Triton scatter 复用同一份 page/position 索引，同时把 INT8 K、INT8 V 和 FP32 K descale 写进 PA_NZ 布局。作者自测口径为『含量化在内』的 device kernel time 占比下降 32.4%（16 tokens）与 44.9%（16384 tokens），未给绝对时长与模型名以外的信息。",
+        "为什么有效：把『取索引 + 写 K + 写 V + 写 descale』从多次访存压成一次，消掉了 A3 上 scatter 访存带宽与多次 kernel launch 的开销；页表/position 索引复用是关键。可复用做法：我们在 D01（A3，910_93）上复刻同一形态——先用现有 QFA 路径量『scatter 前后 device kernel time 占比』，再按『一次复用 page/position 索引写 K/V/descale』合并写 kernel；判定口径沿用作者的两点（16 token 看小批量访存、16384 token 看长序列带宽），不要只看 TTFT。",
+        "代价与限制：全部为作者自测，无第三方复现，基线模型与绝对 tok/s 未给出（未查到具体绝对数值）；只覆盖 A3（Ascend 910C）上的 QFA INT8 KV，A2/B 的收益未知；写 PA_NZ 布局与 descale 的前置条件是我们在 D01 上确实走 QFA + INT8 KV 路径。升级为值得的触发条件：D01 上实测该融合后『含量化在内 device kernel time 占比』下降可复现且 decode TPOT 同步改善。"
+      ],
+      "verdict": "值得",
+      "credibility": "官方仓库 PR（vllm-project/vllm-ascend，作者自测数据，无第三方复现）",
+      "tags": [
+        "vLLM-Ascend",
+        "KV Cache",
+        "量化",
+        "算子融合",
+        "业界调优",
+        "可复用",
+        "需复现"
+      ],
+      "hardware_line": "ascend",
+      "id": "20261210-033"
+    },
+    {
+      "source": "昇腾",
+      "title": "vllm-ascend #25472：torch_npu 升级带来的 op_plugin 变更让 fp32/ND matmul 默认退回 vector 高精度路径（Step-3.7-Flash 夜间基线回归，作者未给加速比）",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/25472",
+      "time": "2026-12-10",
+      "points": [
+        "是什么：vllm-ascend 记录一次回归定位——torch_npu 升级后的 op_plugin 变更，使 fp32 / ND / 2D matmul 在未显式设置 cube_math_type、也未开启 hf32 时默认走 vector 高精度路径，无法再从模型侧关掉；该 PR 把 fp32/ND matmul 改回 cube 路径。",
+        "为什么有效：matmul 从 vector 路径回到 cube 路径，意味着高次超算在 NPU Cube 上执行而不是在 Vector 单元上逐元素近似累加——这类『精度路径漂移』往往是升级后吞吐静默下降的根因。可复用做法：我们在 D01/D02 升级 torch_npu/vllm-ascend 后，固定做一次『fp32/ND/2D matmul 走 cube 还是 vector』的落点核查（对比升级前后 profile 的 matmul 算子族与耗时），并把 cube_math_type 的显式设置写进我们的部署模板；夜间基线（Step-3.7-Flash）继续跑。",
+        "代价与限制：本条只记录回归根因与修复方向，作者未给出加速比与精度影响数据（未查到量化收益），也未说明是否影响所有模型（HF32 默认值随模型/配置变化）。适用于我们在 A2/A3/950 上升级 torch_npu 时的排查清单；升级为值得的触发条件：我们在一台 A3 上复现出升级前后同口径 matmul 耗时差异并定位到该路径切换。"
+      ],
+      "verdict": "值得",
+      "credibility": "官方仓库 PR（vllm-project/vllm-ascend，作者自测/内部基线，未给性能数字，无第三方复现）",
+      "tags": [
+        "vLLM-Ascend",
+        "CANN",
+        "推理",
+        "业界调优",
+        "可复用",
+        "需复现"
+      ],
+      "hardware_line": "ascend",
+      "id": "20261210-034"
+    },
+    {
+      "source": "昇腾",
+      "title": "vllm-ascend #25444：在 Ascend 950(A5) 上接入 FLA chunk32 的融合 KDA prefill 内核（BF16 / head_dim 128 / gate 下界 [-5,0)，未给加速比）",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/25444",
+      "time": "2026-12-10",
+      "points": [
+        "是什么：vllm-ascend 为 Kimi 系列接入 chunk32 的融合 KDA prefill，kernel 内做 Q/K normalize 与 beta sigmoid，gate 的 lower bound 取 [-5,0)，状态为 FP32 gathered state，输入 BF16、head_dim 128。",
+        "为什么有效：把 KDA 的 normalize 与 gate 计算下沉进 prefill kernel，省掉 host 侧多次中间张量往返与 launch 开销；chunk32 的分块大小固定，避免动态形状。可复用做法：我们在 D03（950/950PR，DAV_3510）上跑 Kimi 系模型时，先确认 torch_npu 版本是否已含该融合路径，未含则按『Q/K normalize + beta sigmoid 合并入 kernel』的形态做 NPU 侧融合；同时记录 chunk32 对短 prompt 的粒度浪费，必要时对小 batch 走非 chunk 路径。",
+        "代价与限制：作者未给任何加速比、显存或精度数字（未查到），且只在 A5(950) 上验证，310P/A2/A3 不适用；gate lower bound [-5,0) 与 FP32 状态是模型侧约束，搬到别的 KDA 变体需重推。升级为值得的触发条件：D03 上同口径复跑 chunk32 与非 chunk 的 prefill 耗时与首 token 延迟，且 PPL 无回退。"
+      ],
+      "verdict": "观察",
+      "credibility": "官方仓库 PR（vllm-project/vllm-ascend，作者未给性能数字，无第三方复现）",
+      "tags": [
+        "vLLM-Ascend",
+        "CANN",
+        "算子融合",
+        "推理",
+        "业界调优",
+        "需复现"
+      ],
+      "hardware_line": "ascend",
+      "id": "20261210-035"
+    },
+    {
+      "source": "昇腾",
+      "title": "vllm-ascend #25441：A2/A3 支持 INT8 C8 KV cache + Union prefill + Mooncake P/D 传输（官方自测口径未给端到端加速比）",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/25441",
+      "time": "2026-12-10",
+      "points": [
+        "是什么：vllm-ascend 在 910B(A2) 与 910_93(A3) 上打通 INT8 C8 KV cache（QuantLightningIndexerV2）、Union prefill 与 hybrid block-size 对齐，并接上 Mooncake 的 prefill/decode 分离传输（承接 #24381）。",
+        "为什么有效：KV cache 从 BF16 降到 INT8 直接砍掉一半 KV 显存，给长上下文更大的 batch 或更深的 block 复用空间；Union prefill 把 prefill/decode 合一省掉跨节点 KV 搬运。可复用做法：在 D01(A3)/D02(A2) 上先做 C8 KV 的精度基线（与 BF16 KV 同 seed 比对首 token 分布与 PPL），确认可接受再开；混合 block-size 场景必须先对齐 block size，否则 P/D 握手会反复协商。",
+        "代价与限制：作者未给端到端加速比与显存节省实测数字（未查到），INT8 KV 的精度影响未在本 PR 内量化；Mooncake P/D 需要独立部署与网络前提，我们在 A2/A3 上的客户现场不一定具备。升级为值得的触发条件：D01 上 C8 KV 的 PPL 相对 BF16 漂移在可接受阈值内，且实测 KV 显存下降与吞吐提升可复现。"
+      ],
+      "verdict": "值得",
+      "credibility": "官方仓库 PR（vllm-project/vllm-ascend，作者自测口径，未给端到端性能数字，无第三方复现）",
+      "tags": [
+        "vLLM-Ascend",
+        "KV Cache",
+        "量化",
+        "推理",
+        "业界调优",
+        "可复用",
+        "需复现"
+      ],
+      "hardware_line": "ascend",
+      "id": "20261210-036"
+    },
+    {
+      "source": "昇腾",
+      "title": "vllm-ascend #25462：DeepSeek-V4.1 FULL decode replay 每步重建 slot/FlashMLA SWA metadata 视图，改为满足条件时复用（未给加速比）",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/25462",
+      "time": "2026-12-10",
+      "points": [
+        "是什么：DSV4.1 的 FULL decode replay 路径每步都会重建 slot 映射与 FlashMLA 的 SWA（滑窗）metadata 视图，改为在 padded token 数与 buffer 对象一致时直接复用既有视图。",
+        "为什么有效：decode replay 是回放/复现型负载，CPU 侧视图重建开销在每步 token 上被放大；复用视图把 O(steps) 的重建降为条件判断，收益随 replay 步数线性累积。可复用做法：我们在 D01 上做 DSV4.1 回放/一致性测试时，先 profile host 侧耗时占比，若 slot/SWA metadata 重建占比明显，就按『padded token 数一致 + buffer 对象不变』这两个条件做缓存；注意条件不满足时必须回退重建，不能强行复用。",
+        "代价与限制：作者未给加速比与端到端收益（未查到）；仅对 FULL decode replay 路径生效，正常在线 decode 与 prefill 不受益；适用机型为作者测试的 A3/A2 系列。升级为值得的触发条件：我们在 D01 的回放压测里量到 host 侧 metadata 重建占单步耗时的一个可见比例，且复用后结果与逐次重建逐 token 一致。"
+      ],
+      "verdict": "值得",
+      "credibility": "官方仓库 PR（vllm-project/vllm-ascend，作者未给性能数字，无第三方复现）",
+      "tags": [
+        "vLLM-Ascend",
+        "KV Cache",
+        "推理",
+        "业界调优",
+        "可复用",
+        "需复现"
+      ],
+      "hardware_line": "ascend",
+      "id": "20261210-037"
+    },
+    {
+      "source": "昇腾",
+      "title": "vllm-ascend #25440：异步 Stair EPLB 只存本 rank 物理专家槽位，load-history 存储降为 1/EP（1000 samples×40 层×25 slots×16 ranks，作者自测口径）",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/25440",
+      "time": "2026-12-10",
+      "points": [
+        "是什么：vllm-ascend 的异步 Stair EPLB 把 load history 从『全 EP 专家记录』改为只存本地 rank 的物理专家槽位，历史张量规模降为 1/EP；作者给出的规模是 1000 samples × 40 个 MoE 层 × 25 slots × 16 ranks。",
+        "为什么有效：EPLB 的负载历史是纯 host 侧状态，EP 越大越冗余；只存本地槽位让历史张量内存与写放大都按 1/EP 下降，同时不影响按物理槽位做放置决策。可复用做法：我们在 A2/A3 的 MoE 服务（EP=8/16）上开异步 EPLB 时，先量 host 内存占用与 EPLB 决策耗时，确认历史张量已按本地槽位收缩；判定口径固定为『每 rank 的历史张量维度 = samples×层数×本地 slots』。",
+        "代价与限制：作者未给端到端吞吐/延迟收益（未查到），该改动依赖异步 EPLB（Stair）这一前提；若我们用同步 EPLB 或自定义 placement 则收益路径不同。适用我们在 A2/A3 上的 MoE 部署；升级为值得的触发条件：D01 上同配置开/关该改动，量到 host 内存下降与放置决策耗时改善。"
+      ],
+      "verdict": "值得",
+      "credibility": "官方仓库 PR（vllm-project/vllm-ascend，作者自测口径，未给端到端数字，无第三方复现）",
+      "tags": [
+        "vLLM-Ascend",
+        "MoE",
+        "并行策略",
+        "推理",
+        "业界调优",
+        "可复用",
+        "需复现"
+      ],
+      "hardware_line": "ascend",
+      "id": "20261210-038"
+    },
+    {
+      "source": "昇腾",
+      "title": "vllm-ascend #25437：官方文档修正——Engram CPU offload 只接受 BF16 host table，Qwen3.8-Flash-Next W4A8/W4A8-MXFP8 走 CPU offload 会直接 ValueError（避坑条目，无性能数字）",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/25437",
+      "time": "2026-12-10",
+      "points": [
+        "是什么：vllm-ascend 修正 #24298 的文档与示例——昇腾 Engram CPU offload 路径要求 host 侧 n-gram/ple 表为 BF16，而 Qwen3.8-Flash-Next 的 W4A8 与 W4A8-MXFP8 checkpoint 里 PLE 表是 INT8/MXFP8，照教程配置会抛 ValueError: Ascend PLE offload requires BF16 weights。",
+        "为什么有效：这是典型的『官方文档写错导致现场踩坑』——它把不可用的配置组合显式标注出来，避免我们在昇腾侧照抄 NVIDIA 的 CPU offload 教程。可复用做法：在我们的部署 checklist 里加一条硬约束——『昇腾侧 Engram CPU offload 仅在 BF16 host table 下可用』；若必须用 W4A8，则走『权重 W4A8 + host 表 BF16』或干脆关 CPU offload，落地时以报出的 ValueError 文案作为判别依据。",
+        "代价与限制：本条是文档/避坑条目，没有性能收益数字（未查到），也不提供绕过 INT8/MXFP8 host 表的办法；只对启用 Engram CPU offload 的模型线有效，不适用于我们不用 Engram 的部署。升级为值得的触发条件：我们决定在昇腾侧给 Qwen3.8-Flash-Next 开 CPU offload（此时这条是必查项）。"
+      ],
+      "verdict": "值得",
+      "credibility": "官方仓库 PR（vllm-project/vllm-ascend 官方文档修正，无性能数字，无第三方复现）",
+      "tags": [
+        "vLLM-Ascend",
+        "CANN",
+        "量化",
+        "推理",
+        "业界调优",
+        "可复用"
+      ],
+      "hardware_line": "ascend",
+      "id": "20261210-039"
+    },
+    {
+      "source": "昇腾",
+      "title": "vllm-ascend #25447：融合 MoE LoRA 路径改用 npu_grouped_matmul，并提供低 HBM 占用的 chunked PyTorch fallback（A5/A3 均可用，未给加速比）",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/25447",
+      "time": "2026-12-10",
+      "points": [
+        "是什么：vllm-ascend 的 fused MoE LoRA 引入 npu_grouped_matmul 实现，并保留一条低 HBM 占用的 chunked PyTorch fallback；作者说明 A5 没有自定义 BGMV/SGMV 可用，因此走 grouped matmul，A3 走 fallback 路径，并保持 NPUGraph 兼容。",
+        "为什么有效：MoE LoRA 若用逐专家小 GEMM 会产生大量 kernel launch 与碎片化 HBM 访问；grouped matmul 把同批专家的 LoRA 计算合并，chunked fallback 则在 HBM 紧张时按块推进而不是一次把激活全量物化。可复用做法：在 D01(A3)/D03(950) 上给 MoE 模型挂 LoRA 时，优先选 grouped matmul 路径并打开 chunked fallback 作为显存兜底；观测点为 HBM 峰值与单步耗时随 chunk size 的变化。",
+        "代价与限制：作者未给加速比/显存节省实测（未查到），grouped matmul 对 LoRA 权重布局有约束（可能需要预转换）；A5 与 A3 走的是不同分支，不能把一个机型的收益外推到另一个。适用于我们在 A2/A3/950 上的 MoE+LoRA 场景。升级为值得的触发条件：我们在 D01 上量到 grouped matmul 相对逐专家路径的单步耗时下降且 HBM 峰值不升。"
+      ],
+      "verdict": "值得",
+      "credibility": "官方仓库 PR（vllm-project/vllm-ascend，作者未给性能数字，无第三方复现）",
+      "tags": [
+        "vLLM-Ascend",
+        "MoE",
+        "算子融合",
+        "CANN",
+        "业界调优",
+        "可复用",
+        "需复现"
+      ],
+      "hardware_line": "ascend",
+      "id": "20261210-040"
+    },
+    {
+      "source": "昇腾",
+      "title": "vllm-ascend #25455：EPLB 冗余专家的初始 checkpoint 映射必须包含本地副本（MiniMax-M3 / DeepSeek V4.1 DSpark / GLM MTP 场景，无性能数字）",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/25455",
+      "time": "2026-12-10",
+      "points": [
+        "是什么：修复 EPLB 在存在『冗余专家』的模型上的加载错误——冗余专家的初始 checkpoint 映射必须包含本地副本，否则加载后本地槽位缺权重；涉及 MiniMax-M3、DeepSeek V4.1 DSpark、GLM MTP 三类模型。",
+        "为什么有效：这是一类『 EPLB 放置策略与权重加载顺序耦合』的隐性缺陷：不显式修，表现为运行时加载错误或权重错配而不是性能问题，但会直接打断 MoE 服务的可用性。可复用做法：我们在 A2/A3 上给 MiniMax-M3、DSV4.1、GLM MTP 开 EPLB 前，先核对 EPLB 冗余专家映射里是否含本地副本（可用一次冷启动加载日志核对），并把这三个模型列入 EPLB 回归清单。",
+        "代价与限制：缺陷修复条目，无性能收益数字（未查到）；只影响带 EPLB 冗余专家的模型，其他 MoE 不适用。升级为值得的触发条件不是性能而是可用性——我们在 D01 上确实启用这三类模型的 EPLB 时，这条即为必做项。"
+      ],
+      "verdict": "观察",
+      "credibility": "官方仓库 PR（vllm-project/vllm-ascend 缺陷修复，无性能数字，无第三方复现）",
+      "tags": [
+        "vLLM-Ascend",
+        "MoE",
+        "推理",
+        "业界调优",
+        "需复现"
+      ],
+      "hardware_line": "ascend",
+      "id": "20261210-041"
+    },
+    {
+      "source": "昇腾",
+      "title": "vllm-ascend #25461：opt-in 的单 block GQA DSpark draft ring 原型（每请求只占 1 个 draft allocator block，未给加速比）",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/25461",
+      "time": "2026-12-10",
+      "points": [
+        "是什么：新增一个默认关闭的原型开关，让 GQA 模型在 draft 阶段使用『每请求一个 block』的 draft ring buffer（CircularBufferManager），context/proposal 的 K/V 用绝对位置取模寻址，避免为 draft 单独申请大块显存。",
+        "为什么有效：投机解码的 draft KV 往往是额外的一块显存开销；单 block 复用让 draft 状态与已有 allocator 共用，显著压低 draft 侧的 HBM 占用。可复用做法：若我们在 A2/A3 上试 DSpark/投机解码，先用这个 opt-in 开关把 draft 内存压到最低，再按『取模寻址』的写法核对我们自己的 draft buffer 逻辑是否同样成立。",
+        "代价与限制：作者标注为 opt-in 原型，未给加速比、显存实测或稳定性数据（未查到）；取模寻址对序列长度与 ring 大小有约束，边界行为需自己验；仅覆盖 GQA draft 路径。升级为值得的触发条件：我们在 D01 上把该原型打开并测到 draft 侧 HBM 占用明显下降且输出与关闭时逐 token 一致。"
+      ],
+      "verdict": "观察",
+      "credibility": "官方仓库 PR（vllm-project/vllm-ascend，作者标注 opt-in 原型，无性能数字，无第三方复现）",
+      "tags": [
+        "vLLM-Ascend",
+        "KV Cache",
+        "推理",
+        "业界调优",
+        "需复现"
+      ],
+      "hardware_line": "ascend",
+      "id": "20261210-042"
+    },
+    {
+      "source": "昇腾",
+      "title": "vllm-ascend #25466：修复分离部署下带 MTP 与默认 lookahead 的 Prefill 侧 KV Pool 冷前缀恢复（bulk AscendStore 找到全部前缀 key 却返回 0，已随 releases/v0.34.0 合入）",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/25466",
+      "time": "2026-12-10",
+      "points": [
+        "是什么：修复 KV Pool 在带 MTP（多 token 预测）与默认 lookahead 的分离部署下的冷混合前缀恢复问题——bulk AscendStore 可能找到全部前缀 key 却返回 0（承接 #24473），修复随 releases/v0.34.0 发布。",
+        "为什么有效：这是前缀缓存命中链路的正确性缺陷：命中判定返回 0 会让本可复用的前缀被当作未命中，直接放大 prefill 计算量与首 token 延迟。可复用做法：我们在 D01(A3) 用分离部署 + 带 MTP 的模型（如 DSV4.1）时，把『冷前缀 bulk 恢复』作为回归用例；修复已进 v0.34.0，我们升级 vllm-ascend 到 v0.34.0 及以上即可获得。",
+        "代价与限制：缺陷修复条目，无性能收益数字（未查到）；只影响『分离部署 + MTP + 默认 lookahead』这一组合，纯单机或无 MTP 场景不受影响。升级为值得的触发条件：我们在 D01 的分离部署回归里复现出『命中却返回 0』并确认升级后消失。"
+      ],
+      "verdict": "观察",
+      "credibility": "官方仓库 PR（vllm-project/vllm-ascend 缺陷修复，随 v0.34.0 发布，无性能数字，无第三方复现）",
+      "tags": [
+        "vLLM-Ascend",
+        "KV Cache",
+        "推理",
+        "业界调优",
+        "需复现"
+      ],
+      "hardware_line": "ascend",
+      "id": "20261210-043"
+    },
+    {
+      "source": "昇腾",
+      "title": "昇腾官方仓 AscendNPU-IR commit（AtomGit 官方镜像）：[HIVM][InlineFixpipe] 把 fixpipe 搬运移到分支 yield 前——原先位于 scf.if 之前的 hivm.hir.fixpipe 即使分支不用其结果也会执行（未给加速比）",
+      "url": "https://atomgit.com/Ascend/AscendNPU-IR/commits/detail/7c5bc01b55e986b358819c21a1294b21538b9bda",
+      "time": "2026-12-10",
+      "points": [
+        "是什么：AscendNPU-IR 编译器（官方仓，AtomGit 镜像）合入 !5893：当一个 hivm.hir.fixpipe 被放在 scf.if 之前时，即使被选分支并不使用其结果，该搬运仍会执行；InlineFixpipe pass 现在把该 op 移到分支 scf.yield 之前（前提是 yield 是该结果的唯一 use 且 op 在 yield region 之外），让搬运只在真正需要的路径上发生。",
+        "为什么有效：这是典型的『无条件搬运』开销——条件分支里只有一半概率用得上某个结果，搬运却每次都做，浪费 DMA 带宽与设备时间。可复用做法：我们在 A3/A5 上做模型侧精度调试或自定义算子时，凡是出现『if 分支 + fixpipe/数据搬运』的算子图，都对照这条检查 op 位置；我们自己的图模式/Ascend C 写码规范也照此原则——搬运下沉到使用点之后，别提前搬。",
+        "代价与限制：编译器 pass 行为变更，无任何加速比或收益数字（未查到）；收益取决于模型图里是否存在该形态，MoE/attention 常规算子未必命中；适用我们在 A2/A3/950 上的图编译与调试。升级为值得的触发条件：我们在一台 A3 上用同一模型图对比升级前后 AscendNPU-IR 版本的设备侧时间，或确认我们自有算子命中该形态并量到搬运减少。"
+      ],
+      "verdict": "观察",
+      "credibility": "官方仓库 commit（Ascend/AscendNPU-IR 昇腾官方仓，AtomGit 官方镜像，commit 正文与 diff 可完整打开；无性能数字，无第三方复现）",
+      "tags": [
+        "CANN",
+        "算子融合",
+        "业界调优",
+        "可复用",
+        "需复现"
+      ],
+      "hardware_line": "ascend",
+      "id": "20261210-044"
+    },
+    {
+      "source": "昇腾",
+      "title": "昇腾官方仓 AscendNPU-IR commit（AtomGit 官方镜像）：修复 Ascend950PR(C310) 上 int64 张量按值补边后 3D load 写坏 pad 值（27/180 元素错，期望 1 实为 4294967297，官方实测）",
+      "url": "https://atomgit.com/Ascend/AscendNPU-IR/commits/detail/5b45d542b22962a8f8ac4e8b8369a6ff1a6c0727",
+      "time": "2026-12-10",
+      "points": [
+        "是什么：Ascend950PR（C310）上 `F.pad(x, (0,2,0,1), value=1)`（int64、形状 (1,3,3,3,3)）经 Inductor 编译后，输出有 27/180 个元素错误，全部在补边位置：期望 0x0000000000000001，实为 0x0000000100000001；去掉 Inductor 的最小复现有 6/40 个元素错误。根因在模板 load_gm_to_ubuf_3d_core：末维连续时走 2D 底层函数，8 字节类型分支把指针转成 uint32_t* 调 copy_gm_to_ubuf_align_v2，DMA 把每 burst 补齐到 32 字节时按 32 位填充，64 位 pad 值在尾槽变成两个相同的 32 位字；1D/2D load 搬完会调 apply_padding_b64 修正尾部，3D 末维连续路径缺这一步。",
+        "为什么有效：它把一个『看起来随机的精度错值』定位到 3D 搬运缺 64 位尾块修正这一步，属于可直接搬走的根因知识。可复用做法：我们在 D03（950/950PR）上凡是用到 int64/int8 混合 dtype 的 3D load 或 F.pad(value=) 场景，先做『期望值 1 vs 实测 4294967297』这类特征位判断；把 3D 末维连续路径缺 apply_padding_b64 写进我们的算子自检清单，必要时要求上游模板补齐。",
+        "代价与限制：这是精度缺陷修复条目，不带来吞吐/显存收益（未查到收益数字）；仅在 C310(Ascend950PR) 的 int64 按值补边 + 3D load 组合上触发，A2/A3 未必存在同形态；修复随模板合入官方仓，我们的 torch_npu/模板版本需跟进。升级为值得的触发条件：我们在 D03 上跑带 int64 F.pad 的模型时复现出该特征位错值，并确认升级后消失。"
+      ],
+      "verdict": "值得",
+      "credibility": "官方仓库 commit（Ascend/AscendNPU-IR 昇腾官方仓，AtomGit 官方镜像，含官方最小复现与根因分析；无性能收益数字，无第三方复现）",
+      "tags": [
+        "CANN",
+        "量化",
+        "业界调优",
+        "可复用",
+        "需复现"
+      ],
+      "hardware_line": "ascend",
+      "id": "20261210-045"
+    },
+    {
+      "source": "昇腾",
+      "title": "昇腾官方仓 AscendNPU-IR commit（AtomGit 官方镜像）：[HIVM][OutlineCVScopes] 追踪计算张量真实目标——修 chunk_kda_fwd_kernel_intra_sub_chunk 里 tl.where 掩码行被 vexp 覆盖导致的语义错（未给加速比）",
+      "url": "https://atomgit.com/Ascend/AscendNPU-IR/commits/detail/580e989cd9d61e59a22b06b0c94c481dd67d2a7c",
+      "time": "2026-12-10",
+      "points": [
+        "是什么：AscendNPU-IR 合入 !5888：chunk_kda_fwd_kernel_intra_sub_chunk 中 `b_gq = tl.where(m_c[:,None], exp2(b_gm), 0.)` 在降级 IR 后变成 hivm.hir.vexp outs(%9)（%9 是 tensor.empty 的 32×128 目标），随后 tensor.insert_slice 只覆盖掩码行；OutlineCVScopes pass 修正为追踪计算张量的真实目标，使 vexp 写到正确的 tensor 而不是新建的空目标。",
+        "为什么有效：这是『计算张量目标追踪』层面的语义缺陷——如果 vexp 写到了临时空张量再被 insert_slice 覆盖，掩码行的零值/正常值可能写反，属于精度正确性问题；同时也影响编译器后续对张量生命周期的优化判断。可复用做法：我们在 D03/A3 上跑 KDA（Kimi 系）模型时，出现首 token 分布异常先查 vexp/insert_slice 的目标张量是否一致；对我们自研的类似『where + exp2』kernel，做一次 lowering 后目标张量核对。",
+        "代价与限制：精度/语义修复条目，无性能收益数字（未查到），且只在 KDA chunk kernel 这一形态上暴露；与 #25444 的 KDA chunk32 prefill 接入相互独立，不能混为一谈。升级为值得的触发条件：我们在 D03 上跑 Kimi/KDA 模型并出现可复现的输出异常时，这条即为定位入口。"
+      ],
+      "verdict": "观察",
+      "credibility": "官方仓库 commit（Ascend/AscendNPU-IR 昇腾官方仓，AtomGit 官方镜像，含官方复现代码片段；无性能数字，无第三方复现）",
+      "tags": [
+        "CANN",
+        "算子融合",
+        "业界调优",
+        "需复现"
+      ],
+      "hardware_line": "ascend",
+      "id": "20261210-046"
+    },
+    {
+      "source": "英伟达",
+      "title": "TensorRT-LLM #23714：deep_gemm GroupedWithOffset 调度器改为批量扫描 expert group，替掉逐组线性遍历（作者自测：256 experts + 8 routed tokens 时该 GEMM ~36 µs，8 groups 时 ~7 µs，官方自测无第三方复现）",
+      "url": "https://github.com/NVIDIA/TensorRT-LLM/pull/23714",
+      "time": "2026-12-10",
+      "points": [
+        "是什么：NVIDIA/TensorRT-LLM 的性能 PR：Hopper 上 FP8 block-scale MoE GEMM（fp8_grouped_gemm_run → deep_gemm GroupedWithOffset，normal 与 swapAB 调度器）原先用线性遍历所有 group 找下一个 block（每个 group 两次依赖 __ldg + ceil_div + compare），小 M 下几乎全部空转；PR 把 get_next_block 改为批量扫描。作者自测给出：256 experts + 8 routed tokens 场景该 GEMM 约 36 µs，而只有 8 groups 时约 7 µs。",
+        "为什么有效：group 数量大而每组 token 少时，调度器的空转扫描会盖过 GEMM 本身——这正是 MoE 专家多、每专家 token 少的 decode 阶段形态。可复用做法：我们在 H800/H20 上跑大专家数 MoE（如 DeepSeek-V4.1、Qwen4-35B-A3B、GLM MTP）时，先 profile 出 GroupedWithOffset 调度的耗时占比；若显著，就升级到含本 PR 的 TRT-LLM，或在 vLLM 侧改走同形态的批量扫描调度。",
+        "代价与限制：数字为作者自测的微基准（µs 级），无端到端吞吐收益、无第三方复现（未查到端到端收益）；仅适用 Hopper(SM90) 的 FP8 block-scale grouped GEMM 路径，A100/Blackwell 或非 block-scale 路径不一定命中；对我们主要是『H800 上大专家数 MoE』这一形态。升级为值得的触发条件：D01 之外，我们在 H800 客户机或本地 H20 上 profile 到该调度器是可见热点且升级后 decode TPOT 下降。"
+      ],
+      "verdict": "值得",
+      "credibility": "官方仓库 PR（NVIDIA/TensorRT-LLM，作者自测微基准，无第三方复现，无端到端数字）",
+      "tags": [
+        "TensorRT-LLM",
+        "MoE",
+        "CUDA",
+        "算子融合",
+        "业界调优",
+        "可复用",
+        "需复现"
+      ],
+      "hardware_line": "nvidia",
+      "id": "20261210-047"
+    },
+    {
+      "source": "英伟达",
+      "title": "vLLM #73116：Hopper 上 compressed-tensors W4A8-FP8 的 weight shuffle 会越界读甚至加载期 abort（K%256=128 时触发，作者未给加速比）",
+      "url": "https://github.com/vllm-project/vllm/pull/73116",
+      "time": "2026-12-10",
+      "points": [
+        "是什么：vLLM 缺陷 PR：sm90（Hopper）上 compressed-tensors W4A8-FP8 走 CutlassW4A8LinearKernel，can_implement 放行了 K%128==0 的 shape，但底层 cutlass::reorder_tensor（FP8 reordering atom）要求 K%256==0；当 K%256=128 时会越界读，加载期直接 abort。vLLM 自身的 MoE W4A8 路径已经会拒绝这类 shape。",
+        "为什么有效：W4A8-FP8 是我们 H800 上压 KV/权重显存的常用路线，而这类 shape 越界是『加载即崩』的硬故障，且报错信息不指向根因。可复用做法：我们在 H800/H20 上用 compressed-tensors 的 W4A8-FP8 权重前，先按 K%256==0 自检中间层维度；命中风险就转 INT8/AWQ 等路径或等上游修复，并把该报错模式写进部署前检查清单。",
+        "代价与限制：缺陷条目，无性能收益数字（未查到）；只影响 Hopper + compressed-tensors W4A8-FP8 + K%256==128 的组合；我们若不用该量化格式则完全无关。升级为值得的触发条件不是性能而是规避——我们在某客户 H800 现场确遇到 W4A8-FP8 加载 abort 时，这条即为根因。"
+      ],
+      "verdict": "值得",
+      "credibility": "官方仓库 PR（vllm-project/vllm，作者定位到 cutlass reorder_tensor 约束差异，无第三方复现，无性能数字）",
+      "tags": [
+        "CUDA",
+        "量化",
+        "推理",
+        "业界调优",
+        "可复用"
+      ],
+      "hardware_line": "nvidia",
+      "id": "20261210-048"
+    },
+    {
+      "source": "英伟达",
+      "title": "vLLM #73057：为 Qwen4-35B-A3B 补 SM89 上 TP=1 的 skinny GEMM plan（作者自测：SM80 decode 中 BF16 lm_head 占总时长 ~45%@c=1 / ~39%@c=8，官方自测无第三方复现）",
+      "url": "https://github.com/vllm-project/vllm/pull/73057",
+      "time": "2026-12-10",
+      "points": [
+        "是什么：vLLM 为 Qwen4Exp 模型补齐 SM89（A100）的 TP=1 skinny GEMM 计划；动机是 gate/lm_head 这类保持 BF16 的 linear 在 SM80 decode 路径上占比很高——作者自测口径为 ~45%（context=1）与 ~39%（context=8）。vllm/models/qwen4_exp/nvidia/low_latency_gemm.py 里的 CuTe-DSL CuteSkinnyGemm 目前只支持 SM90/100/103/120/121，SM80 不在其中。",
+        "为什么有效：skinny GEMM（batch/c=1 的瘦长矩阵乘）在 decode 阶段是典型瓶颈，把 lm_head 从 BF16 dense 路径优化掉直接换来 decode 吞吐；本 PR 说明 A100（SM89）此前缺这一档计划。可复用做法：我们在 A100/A800 上跑 Qwen4-35B-A3B 时，先拆 profile 看 lm_head 占比；若显著，优先上本 PR 的 SM89 plan，其次考虑把 lm_head 量化（W4A8/FP8）以缩短该 GEMM 的 K 维。",
+        "代价与限制：占比为作者自测（未给出模型 batch、序列与绝对 tok/s 的完整口径），无端到端收益与第三方复现（未查到）；方案只覆盖 TP=1 的 skinny 场景，TP>1 走别的 plan；SM89 之外的卡（SM80 严格说不在 CuteSkinnyGemm 支持列表内）需另行适配。升级为值得的触发条件：我们在 A800 上实测到 lm_head 占 decode 单步耗时的显著份额且升级后 TPOT 改善。"
+      ],
+      "verdict": "观察",
+      "credibility": "官方仓库 PR（vllm-project/vllm，作者自测占比，无端到端数字，无第三方复现）",
+      "tags": [
+        "CUDA",
+        "推理",
+        "并行策略",
+        "业界调优",
+        "可复用",
+        "需复现"
+      ],
+      "hardware_line": "nvidia",
+      "id": "20261210-049"
+    },
+    {
+      "source": "英伟达",
+      "title": "TensorRT-LLM #22371：DeepSeek-V4.1 DSpark 投机解码改用词表拆分头 + stage-0 token table + Markov chain（作者自测口径未给加速比）",
+      "url": "https://github.com/NVIDIA/TensorRT-LLM/pull/22371",
+      "time": "2026-12-10",
+      "points": [
+        "是什么：TensorRT-LLM 的 DeepSeek-V4.1 DSpark 投机解码路径新增『词表拆分头』（把大词表 logits 拆成多份）+ stage-0 token table（为第一阶段提供候选 token 分布）+ Markov chain（用前一 token 约束下一 token 候选），以降低 draft 阶段的开销。",
+        "为什么有效：大词表模型上，draft 头的 logits 计算与 top-k 采样常常盖过被 draft 模型本身；拆分头把 logits 计算分摊到更小的矩阵，stage-0 table 直接给出候选集，Markov chain 再把候选压窄——三者都在减少 draft 阶段每 token 的算力。可复用做法：我们在 H800 上试 DSV4.1 投机解码时，按『先看 draft 阶段单步耗时分布』决定是否值得投这条；先复刻 stage-0 token table（用我们自己的候选表格式），再看词表拆分头需要改多少模型侧代码。",
+        "代价与限制：作者未给端到端加速比与接受率数字（未查到）；词表拆分头需要模型/词表侧改动，Markov chain 假设相邻 token 强相关，短文本或高熵场景收益会打折；不适用于昇腾线（DSpark 是 NVIDIA 侧特性）。升级为值得的触发条件：我们在 H800 上量到 draft 阶段占投机解码总耗时的主要部分，且改造后接受率不下降。"
+      ],
+      "verdict": "观察",
+      "credibility": "官方仓库 PR（NVIDIA/TensorRT-LLM，作者未给端到端数字，无第三方复现）",
+      "tags": [
+        "TensorRT-LLM",
+        "CUDA",
+        "推理",
+        "业界调优",
+        "需复现"
+      ],
+      "hardware_line": "nvidia",
+      "id": "20261210-050"
+    },
+    {
+      "source": "英伟达",
+      "title": "TensorRT-LLM #23593：Decode 阶段 update_weights 把 CUDA IPC handle 序列化成无效数据（官方修复条目，无性能数字）",
+      "url": "https://github.com/NVIDIA/TensorRT-LLM/pull/23593",
+      "time": "2026-12-10",
+      "points": [
+        "是什么：TensorRT-LLM 修复（挂 nvbugs/7003000）：在 decode 阶段执行 update_weights 时，CUDA IPC handle 被序列化成了 inert data（不可用数据），导致权重更新在 IPC 传输路径上失效。",
+        "为什么有效：这是『权重热更新』链路上的正确性缺陷，症状是更新后推理结果不随新权重变化（对 LoRA/在线微调场景致命），而报错信息并不指向序列化环节。可复用做法：我们在 H800 上做在线权重更新时，固定加一条校验——update_weights 后用一个固定 prompt 的输出做指纹比对，输出不变即视为权重没生效；IPC 序列化路径在多进程部署下尤其要查。",
+        "代价与限制：缺陷修复条目，无性能收益数字（未查到）；只影响走 IPC 权重传输的 decode update_weights 路径，与我们常规静态部署无关；对我们主要是『是否会用』而非性能收益。升级为值得的触发条件：我们在 H800 上确实部署了在线权重更新/热更新服务。"
+      ],
+      "verdict": "观察",
+      "credibility": "官方仓库 PR（NVIDIA/TensorRT-LLM，关联官方 nvbugs/7003000，无性能数字，无第三方复现）",
+      "tags": [
+        "TensorRT-LLM",
+        "CUDA",
+        "推理",
+        "业界调优",
+        "需复现"
+      ],
+      "hardware_line": "nvidia",
+      "id": "20261210-051"
+    },
+    {
+      "source": "英伟达",
+      "title": "sglang #56958：修复 fp8 UE8M0-repacked block-FP8 scales 在权重重载后未还原（仅 SM100 Blackwell 场景，不适用于我们在 H800/A2/A3/950 上的部署）",
+      "url": "https://github.com/sgl-project/sglang/pull/56958",
+      "time": "2026-12-10",
+      "points": [
+        "是什么：SGLang 修复 fp8 权重重载路径：UE8M0 重新打包后的 block-FP8 scale 在 weight reload 时没有被还原，导致重载后的权重 scale 状态错乱；该缺陷限定在 SM100（Blackwell）路径。",
+        "为什么有效：它说明 block-FP8 的 scale 在『打包态』与『运行态』之间需要显式还原，权重重载（热更权重、故障恢复）是容易漏掉还原步骤的场景。可复用做法：我们在 H800（SM90，非 block-scale FP8 路径）上不直接适用，但可借其检查项——凡是我们做 fp8 权重热重载的流程，都把『scale 是否随权重一同还原』作为一条检查项写进 runbook。",
+        "代价与限制：这是 SM100 Blackwell 专属缺陷，不适用于我们在 H800/H20/A2/A3/950 上的部署（我们没有 SM100 卡）；无性能收益数字（未查到）；因此判为不值得，唯一价值是提供一条检查项供我们借鉴。升级为值得的触发条件：我们拿到 SM100（GB200/B300）实机并开始部署 fp8 block-scale 模型。"
+      ],
+      "verdict": "不值得",
+      "credibility": "官方仓库 PR（sgl-project/sglang，作者未给性能数字，无第三方复现；缺陷仅限 SM100 Blackwell）",
+      "tags": [
+        "CUDA",
+        "量化",
+        "推理",
+        "业界调优"
+      ],
+      "hardware_line": "nvidia",
+      "id": "20261210-052"
+    },
+    {
+      "source": "其他",
+      "title": "arXiv 2612.15197：UnifiedKV——把 KV 从 decode 侧 HBM 搬进跨阶段 KV Pool，缓解稀疏注意力下『完整 KV 历史必须常驻』的容量瓶颈（论文自报，未给我们的可比加速比）",
+      "url": "https://arxiv.org/abs/2612.15197",
+      "time": "2026-12-09",
+      "points": [
+        "是什么：UnifiedKV 提出跨阶段（prefill/decode 分离场景）的 KV Pooling，让 KV 不再全部压在 decode 侧高带宽内存里：原生稀疏注意力虽然降低了每步 KV 读取量，但完整 KV 历史仍需常驻以备后续选择，decode 侧 HBM 在算力用满前就被打满。论文对比了现有两条路——数据并行 attention（免 TP 的 KV 复制，代价是更高算力与通信）和 host 内存卸载（把慢 PCIe 传输放在关键路径）。",
+        "为什么有效：它把瓶颈从『每步读多少』换成『总量占多少』，即容量视角；这与我们 KV 卸载线关注的前缀/层级卸载是同一个问题域。可复用做法：我们在 A3/D01 上做 KV 容量治理时，把『稀疏/滑窗模型的完整历史常驻量』作为独立指标（区别于单步读取量），再评估跨阶段池化能否把 decode 侧 HBM 占用迁到池侧；注意论文里的稀疏注意力假设与我们主力模型（dense/sliding）未必一致。",
+        "代价与限制：论文自报数据，作者自测、无第三方复现（未查到我们可比的 tok/s 与显存节省绝对值）；依赖原生稀疏注意力 + PD 分离这一前提，我们的 A2/A3 主线部署多数是 dense 或滑窗注意力，收益前提可能不成立。升级为值得的触发条件：我们在线上出现『稀疏/滑窗长上下文 decode 侧 HBM 先于算力打满』的真实案例，且该文的容量口径能在我们环境里复现。"
+      ],
+      "verdict": "观察",
+      "credibility": "论文（arXiv 预印本 2612.15197，作者自报数据，无第三方复现）",
+      "tags": [
+        "论文",
+        "KV Cache",
+        "推理",
+        "业界调优",
+        "需复现"
+      ],
+      "hardware_line": "neutral",
+      "id": "20261210-053"
+    },
+    {
+      "source": "其他",
+      "title": "arXiv 2612.14893：Prism（Two Birds, One Pass）——用一次轻量 prefill-only forward 同时导出 prefill 与 decode 两个路由信号，兼顾 KV 复用与负载分布（论文自报，未给端到端数字）",
+      "url": "https://arxiv.org/abs/2612.14893",
+      "time": "2026-12-09",
+      "points": [
+        "是什么：Prism 面向 PD（prefill/decode）分离服务的统一路由：prefill 路由要同时兼顾 KV-cache 复用与负载分布，decode 路由要应对不可预测的生成需求与受限显存；论文提出从『一次轻量 prefill-only forward』中同时导出两个互补的路由信号（前缀语义表征等），避免为路由额外跑一次完整 prefill。",
+        "为什么有效：PD 分离部署里，路由既要命中前缀又要摊平负载，两个目标通常各走一套打分；用一次 forward 出两路信号，把『路由开销』压到接近零。可复用做法：我们在 A3(D01) 的 PD 分离集群上做路由时，先测『前缀命中率』与『负载均衡度』两个指标分别的最优解；若二者冲突，参考该文的『单次前向出双信号』思路在现有 gateway 里实现，而不是先看 prefix 再排队。",
+        "代价与限制：论文自报，作者自测、无第三方复现（未查到端到端 TTFT/吞吐数字）；『轻量 prefill-only forward』需要额外一次前向（比纯元数据路由贵），在短 prompt 场景可能得不偿失；我们当前的 PD 分离规模与拓扑（1P2D 48 卡）与其未必一致。升级为值得的触发条件：我们实测中前缀命中与负载均衡确实互相牵制（命中率与最长队列长度背离），且单次前向信号的实现成本可控。"
+      ],
+      "verdict": "观察",
+      "credibility": "论文（arXiv 预印本 2612.14893，作者自报数据，无第三方复现）",
+      "tags": [
+        "论文",
+        "推理",
+        "并行策略",
+        "业界调优",
+        "需复现"
+      ],
+      "hardware_line": "neutral",
+      "id": "20261210-054"
+    },
+    {
+      "source": "其他",
+      "title": "arXiv 2612.14885：Ferry——无损 MoE 卸载的专家协同搬移（批越大反而可能越慢：需要的专家更多、PCIe 传输超过计算可掩盖窗口，论文自报）",
+      "url": "https://arxiv.org/abs/2612.14885",
+      "time": "2026-12-09",
+      "points": [
+        "是什么：Ferry 研究批量对 MoE 卸载的反效果：批处理本来能摊薄权重传输，但同一批请求可能激活不同专家，批越大所需专家越多、超出 GPU 缓存容量的专家越多，PCIe 传输次数也会超过计算能掩盖的窗口；论文提出无损（lossless）的专家协同搬移机制，把『缓存哪些』『搬多快』『何时预取』三个决策联合求解，而不是各自优化。",
+        "为什么有效：它点破了『批处理越大越快』在 MoE 卸载场景下的失效条件——当激活专家数超出缓存容量时，批大小反而放大搬运量。可复用做法：我们在 A2/A3 做 MoE 权重卸载时，先量『批大小 × 专家命中数 × PCIe 搬运次数』三者的耦合曲线，找出拐点后设批上限；预取窗口按『计算可掩盖时间』而不是按固定条数来定。",
+        "代价与限制：论文自报，作者自测、无第三方复现（未查到具体加速比与 PCIe 带宽口径）；其『无损』是相对基线的输出无损，不等于量化/近似无损；主要面向 NVIDIA PCIe 卸载路径，昇腾侧 PCIe 形态相近但驱动与拷贝栈不同，不能照搬参数。升级为值得的触发条件：我们在 A3 上确实启用 MoE 权重卸载，并实测出批大小—搬运量曲线的拐点。"
+      ],
+      "verdict": "观察",
+      "credibility": "论文（arXiv 预印本 2612.14885，作者自报数据，无第三方复现）",
+      "tags": [
+        "论文",
+        "MoE",
+        "推理",
+        "业界调优",
+        "需复现"
+      ],
+      "hardware_line": "neutral",
+      "id": "20261210-055"
+    },
+    {
+      "source": "其他",
+      "title": "arXiv 2612.15379：FR-FP4——面向安全关键场景的容错 FP4 量化设计（论文自报，未给出我们可用的量化-精度-加速比三元组）",
+      "url": "https://arxiv.org/abs/2612.15379",
+      "time": "2026-12-09",
+      "points": [
+        "是什么：FR-FP4 研究低精度（FP4）量化 LLM 在安全关键应用中的容错性：FP4 带来的显存与算力节省很可观，但单比特翻转等硬件故障在 4-bit 表示下更容易造成不可接受的输出偏移，既有缓解手段大多未针对 FP4 设计。",
+        "为什么有效：它把『量化精度』与『硬件容错』这两个维度合并——我们做 FP8/FP4 部署时只盯精度损失，而长跑服务里偶发位翻转会被误判成模型问题。可复用做法：在我们的长跑推理服务里，对 FP8/FP4 权重启用 ECC/校验或定期权重校验，把『单比特异常』与『模型行为漂移』分开定位；部署 FP4 前先确认平台是否有 FP4 级别的校验能力。",
+        "代价与限制：论文自报，作者自测、无第三方复现（未查到具体加速比、显存节省与误码率口径）；面向安全关键场景，容错开销（额外校验/冗余）对我们常规商业部署未必划算；A3/A5 的 FP4 支持形态与论文假设可能不同。升级为值得的触发条件：客户现场出现无法归因的偶发输出异常（疑似位翻转），或我们承接安全关键场景交付。"
+      ],
+      "verdict": "观察",
+      "credibility": "论文（arXiv 预印本 2612.15379，作者自报数据，无第三方复现）",
+      "tags": [
+        "论文",
+        "量化",
+        "推理",
+        "业界调优",
+        "需复现"
+      ],
+      "hardware_line": "neutral",
+      "id": "20261210-056"
+    },
+    {
+      "source": "其他",
+      "title": "arXiv 2612.15467：MixLoop——looped LM 的混合深度服务（同一模型按请求混合不同计算深度，论文自报，未给出可复制的配置参数）",
+      "url": "https://arxiv.org/abs/2612.15467",
+      "time": "2026-12-09",
+      "points": [
+        "是什么：MixLoop 面向 looped LM（把同一层反复应用多次的循环式 Transformer）提出混合深度服务：不同请求在同一部署里使用不同的循环/深度配置，从而把『易请求少算、难题多算』的收益与服务化调度结合起来。",
+        "为什么有效：这是『按请求难度分配计算量』在部署侧的具体化，与我们已知的自适应计算/早停路线一致，但给出了服务化视角的组合方式。可复用做法：我们在做自适应推理服务时，把『请求级计算预算』作为一等公民：先做难度预测器（可用首 token 前的 prompt 特征），再把预算映射到循环次数或层数上限，并在服务端做同预算请求的批聚合。",
+        "代价与限制：论文自报，作者自测、无第三方复现（未查到端到端收益与难度预测准确率）；依赖 looped LM 这一模型族（我们的主线模型不是循环式），照搬其部署结构（而非思想）对 A2/A3/950 无直接收益。升级为值得的触发条件：我们决定在昇腾侧落地 looped/递归式模型的服务化，或我们要把『请求级计算预算』落到现有 dense 模型的早停/分层跳过上。"
+      ],
+      "verdict": "观察",
+      "credibility": "论文（arXiv 预印本 2612.15467，作者自报数据，无第三方复现）",
+      "tags": [
+        "论文",
+        "推理",
+        "业界调优",
+        "需复现"
+      ],
+      "hardware_line": "neutral",
+      "id": "20261210-057"
+    },
+    {
+      "source": "英伟达",
+      "title": "vLLM 官方博客（NVIDIA NIM Team 与 vLLM Team 联署，2026-12-09）：把 vLLM Recipes 封装成经过验证的 NVIDIA NIM profile，公开模型从模型卡到可调服务的标准化配方（官方博客，无第三方复现）",
+      "url": "https://blog.vllm.ai/2026/12/09/vllm-nvidia-nim-open-model-inference",
+      "time": "2026-12-09",
+      "points": [
+        "是什么：vLLM 官方博客 2026-12-09 发布（作者署名 NVIDIA NIM Team and vLLM Team，4 min read）：讲 vLLM Recipes 如何被封装成 NVIDIA NIM 的 validated profile——每个配方给出指定模型 × 硬件目标下的量化格式、并行策略、上下文长度、是否用投机解码、prefill/decode 是否分离，并以机器可读 JSON 发布（serve_with_recipe.sh 运行时拉取当前配方）；文中点出支持面含 NVIDIA Nemotron 3.5 Super VL、MiniMax-M3、Qwen3.8-Flash-Next、Kimi K3，配方覆盖 H100/H200/B200/B300/Grace Blackwell。",
+        "为什么有效：它把『读模型卡 → 猜 engine flag → 压测 → 迭代』的调参过程产品化成可复制的配方，正好是我们部署侧反复做的事；配方还带上『Blackwell 支持横跨上百个 PR（FlashInfer 的 FP8 attention/NVFP4 GEMM、MoE 后端、FP8 KV cache、异步调度、分离部署）』的工程事实。可复用做法：我们新建模型上线时，直接以对应 vLLM recipe 为基线而不是从零猜参数：取 JSON 里的量化/并行/上下文/投机/PD 五个字段，与我们 A3 侧已有配置做逐项差异表；机器可读 JSON 便于接进我们的部署模板与自动化校验。",
+        "代价与限制：官方博客口径，文中未给出各配方的端到端性能数字（未查到具体加速比），也无第三方复现；配方以 NVIDIA GPU（H100/H200/B200/B300/GB）为目标硬件，昇腾线只能借结构不能借参数；其中 Blackwell 相关结论对 H800 不直接适用。升级为值得的触发条件：我们在 H800 客户机上按某份 recipe 复现其 TPOT/吞吐，并与现网配置对比确认配方口径可直接用。"
+      ],
+      "verdict": "观察",
+      "credibility": "官方博客（vLLM 官方博客 2026-12-09，NVIDIA NIM Team 与 vLLM Team 联署，未给各配方端到端数字，无第三方复现）",
+      "tags": [
+        "官方博客",
+        "推理",
+        "业界调优",
+        "可复用"
+      ],
+      "hardware_line": "nvidia",
+      "id": "20261210-058"
+    },
+    {
+      "source": "英伟达",
+      "title": "HF 社区博客（FINAL-Bench，2026-12-09）：Darwin-35B-ZTC-ColdWeight——从 Qwen4-35B-A3B 演化出 130 个 attention 张量，用 ZTC 内部置信度门控自适应思考（仅 67/198 题加算力），FP8 权重 60.2 GB（−47%）且 Darwin 张量全保 BF16；H200 单卡 160 并发 3,006 tok/s（官方自测，无第三方复现）",
+      "url": "https://huggingface.co/blog/FINAL-Bench/darwin-35b-ztc-coldweight",
+      "time": "2026-12-09",
+      "points": [
+        "是什么：FINAL-Bench/SeaWolf-AI 在 HF 社区博客发布 Darwin-35B-ZTC-ColdWeight（2026-12-09）：以 Qwen4-35B-A3B 为底座（保留 256 routed experts 与 Apache-2.0 许可），Darwin 只演化 130 个 attention 张量、专家与 router 不动；ZTC 从内部状态直接读出每个答案的置信度（约 0.11 s、不额外生成 token），据此只对 ZTC 标记的 67/198 题追加思考；ColdWeight 在回答时从可更新知识库取事实（MultiLoKo 82.0 / KorQuAD 79.2 / 自建韩语 QA 75.8）；发布 FP8 权重 60.2 GB（对比 BF16 113.6 GB，−47%），且全部 Darwin 张量仍为 BF16、没有重新量化任何 FP8 张量。",
+        "为什么有效：最可复用的是它的量化纪律——『新演化/敏感张量不参与 FP8 重重量化，保持 BF16』，避免精度回退；以及『置信度门控决定是否追加计算』的服务策略。可复用做法：我们在 A2/A3 用 msModelSlim 做 FP8 转换时，按层/张量类型把敏感层排除出 FP8（保留 BF16），并在转换前后做同一 PPL/任务集对照；部署侧可参考其两遍推理设置——第一遍 temperature 0 直答，第二遍 temperature 0.6 / top_p 0.95 / top_k 20、4 票多数复核，只在低置信度样本上触发。",
+        "代价与限制：全部为厂商/社区自测（GPQA Diamond 88.89=176/198 对比底座 86.9；KoBALT 每答 token 8,080→6,669（−17%）、Ko-MuSR 1,360→1,024（−25%）；被思考预算截断 53→36），无第三方复现（未查到独立复现数据）；ZTC 置信度与 ColdWeight 知识库依赖该模型自身的改造，不能直接搬到 Qwen4-35B-A3B 上；FP8 权重在 H200 单卡占 35.4 GiB、留 102 GiB 给 KV cache（≈11.8M cached tokens / 98K 上下文约 120 并发），H200 160 并发 3,006 tok/s（GPQA pass）/4,526 tok/s（长思考复核），DGX Spark 上约 80 tok/s——这些均为 NVIDIA 侧口径，昇腾 A2/A3/950 不适用。升级为值得的触发条件：我们在 D01(A3) 上把『敏感层保 BF16』这条落到 msModelSlim 的 FP8 配置并量到同口径 PPL/任务集无回退。"
+      ],
+      "verdict": "值得",
+      "credibility": "官方社区博客（HF blog，FINAL-Bench/SeaWolf-AI 官方发布，全部为厂商自测数据，无第三方复现）",
+      "tags": [
+        "官方博客",
+        "量化",
+        "推理",
+        "MoE",
+        "业界调优",
+        "可复用",
+        "需复现"
+      ],
+      "hardware_line": "nvidia",
+      "id": "20261210-059"
+    },
+    {
+      "source": "其他",
+      "title": "量子位 2026-12-09（MEET2027 年度风向标）：国内算力与推理方案年度盘点——杰出解决方案中含『分布式算力、异构推理、Agent 长期记忆、物理 AI 数据』方向（厂商/榜单汇总口径，无实测数据、无第三方复现）",
+      "url": "https://www.qbitai.com/2026/12/516096.html",
+      "time": "2026-12-09",
+      "points": [
+        "是什么：量子位在 12-09 发布 MEET2027『2026 人工智能年度风向标』盘点：年度杰出产品、技术人物、创业新锐与年度杰出解决方案榜单；其中解决方案方向明确包含『着眼于分布式算力、异构推理、智能体长期记忆和物理 AI 数据』的一批方案，另有模型服务平台、端侧多模态模型、机器人开发平台等产品条目。",
+        "为什么有效：对我们最有价值的是它把国内『异构推理 + 分布式算力 + 长期记忆』的落地方案摆到一张年度清单上，可作为我们年度选型雷达的对照表（谁在推分布式算力、谁在推长期记忆）。可复用做法：每季度对照这份清单核一遍我们 A2/A3/950 三条线的候选方案池，把『异构推理』『分布式算力』『长期记忆』三类各留 2 家进入 POC；注意这只是雷达，不构成任何性能结论。",
+        "代价与限制：这是榜单/综述类汇总报道，全文无任何可复现的调优参数、配置或实测吞吐/显存数据（未查到），也无第三方复现；主体为厂商与创业公司宣传口径，不能作为技术判断或选型依据；对昇腾 A2/A3/950 与 NVIDIA H800 的实际可迁移性为零。升级为值得的触发条件：榜单中出现与我们目标机型直接对标且给出可复现实验口径的方案（那时再单独采信原始材料）。"
+      ],
+      "verdict": "观察",
+      "credibility": "社区媒体（量子位原创榜单盘点报道，厂商宣传汇总口径，无实测数据，无第三方复现）",
+      "tags": [
+        "行业动向",
+        "业界调优",
+        "未查到"
+      ],
+      "hardware_line": "neutral",
+      "id": "20261210-060"
+    },
+    {
+      "id": "20261210-061",
+      "source": "星榜",
+      "title": "stablyai/orca — 用你自己的订阅（Claude Code / Grok / Codex 等）驱动一队 bot 的跨端 agent 编排器",
+      "url": "https://github.com/stablyai/orca",
+      "time": "2026-12-10",
+      "points": [
+        "170,656 stars｜TypeScript｜近 24h +3,020（trending 实测，2026-12-10 15:41；12-09 快照无此仓，未做差；MCP 复核 170,718 stars / TypeScript / MIT，差异为抓取时点差）",
+        "做什么：桌面、移动、远程运行时统一跑一队 bot，直接复用你自己的模型订阅额度而不是 API key；topics 为 agent-ide / ai-agents / swarm / orchestration / worktrees，fork 10,954、open issues 12,613，created 2026-03-17。",
+        "可复用点：把 agent 编排做成「跨端运行时 + 订阅额度复用」，并用 git worktrees 隔离并行 agent 的工作区，跟我们多 Bot 并行改同一仓的隔离思路一致；热度高但含大量未消化 issue，成熟度需自行实测。"
+      ],
+      "verdict": "值得",
+      "credibility": "高（GitHub trending 日榜 article.Box-row 浏览器渲染 DOM 实测，2026-12-10 15:41；stars today 为官方近 24h 增量；累计 stars 与语言取自同一行；已用登录态 GitHub MCP 交叉核对 stars / 语言 / 许可证）",
+      "tags": [
+        "热点仓库",
+        "AI"
+      ]
+    },
+    {
+      "id": "20261210-062",
+      "source": "星榜",
+      "title": "hindsightai/hindsight — 会学习的 Agent 记忆层（Agent Memory That Learns）",
+      "url": "https://github.com/hindsightai/hindsight",
+      "time": "2026-12-10",
+      "points": [
+        "68,775 stars｜Python｜近 24h +1,573（trending 实测，2026-12-10 15:41；12-09 快照无此仓，未做差；MCP 复核 68,799 stars / Python / MIT / topics ai-memory、agentic-ai）",
+        "做什么：面向 agent 的长期记忆系统，主打记忆会持续学习而不是只存原文；homepage hindsight.ai/oss，fork 8,264、open issues 211，created 2025-10-30。",
+        "可复用点：记忆层做成独立可插拔组件（不塞进 agent 框架内部），我们自己的记忆与上下文压缩模块可对标它的接口划分；检索与记忆命中率的提升幅度需自行实测。"
+      ],
+      "verdict": "值得",
+      "credibility": "高（GitHub trending 日榜 article.Box-row 浏览器渲染 DOM 实测，2026-12-10 15:41；stars today 为官方近 24h 增量；累计 stars 与语言取自同一行；已用登录态 GitHub MCP 交叉核对 stars / 语言 / 许可证）",
+      "tags": [
+        "热点仓库",
+        "AI"
+      ]
+    },
+    {
+      "id": "20261210-063",
+      "source": "星榜",
+      "title": "Niko1221/Strata — 一键在消费级硬件上跑大模型的跨平台推理引擎",
+      "url": "https://github.com/Niko1221/Strata",
+      "time": "2026-12-10",
+      "points": [
+        "59,207 stars｜C++｜近 24h +1,170（trending 实测，2026-12-10 15:41；12-09 快照做差 +1,650（37h 口径，仅作趋势佐证）；MCP 复核 59,221 stars / C++ / MIT）",
+        "做什么：Windows / Linux / Mac 一键安装的推理引擎，覆盖 Intel、AMD、Nvidia、Apple 全部硬件；fork 6,842、open issues 2,202，created 2026-09-24（三个月涨到 5.9 万星）。",
+        "可复用点：消费级硬件（Mac / 核显 / 独显）跑大模型的分层卸载与量化路径，对我们端侧与降级推理路径有参考；它 fork / issue 比极高、关注度来得极快，性能宣传需自行实测。"
+      ],
+      "verdict": "值得",
+      "credibility": "高（GitHub trending 日榜 article.Box-row 浏览器渲染 DOM 实测，2026-12-10 15:41；stars today 为官方近 24h 增量；累计 stars 与语言取自同一行；已用登录态 GitHub MCP 交叉核对 stars / 语言 / 许可证）",
+      "tags": [
+        "热点仓库",
+        "AI"
+      ]
+    },
+    {
+      "id": "20261210-064",
+      "source": "星榜",
+      "title": "mattpocock/skills — 直接从作者 .agents 目录导出的工程师 agent 技能包",
+      "url": "https://github.com/mattpocock/skills",
+      "time": "2026-12-10",
+      "points": [
+        "343,874 stars｜Shell｜近 24h +806（trending 实测，2026-12-10 15:41；12-09 快照做差 +1,125（37h 口径，仅作趋势佐证）；MCP 复核 343,883 stars / Shell / MIT / homepage aihero.dev/skills）",
+        "做什么：把作者本机 .agents 目录里的技能原样开源（Skills for Real Engineers），fork 29,202、open issues 241，created 2026-02-03。",
+        "可复用点：以「个人真实目录直接导出」的形态发布技能，是低成本复用他人 agent 工作流的路子；对我们的启发是技能目录即源、人可直接 copy 的交付形态，内容质量需自行挑选。"
+      ],
+      "verdict": "值得",
+      "credibility": "高（GitHub trending 日榜 article.Box-row 浏览器渲染 DOM 实测，2026-12-10 15:41；stars today 为官方近 24h 增量；累计 stars 与语言取自同一行；已用登录态 GitHub MCP 交叉核对 stars / 语言 / 许可证）",
+      "tags": [
+        "热点仓库",
+        "AI"
+      ]
+    },
+    {
+      "id": "20261210-065",
+      "source": "星榜",
+      "title": "monid-ai/monid — agent 工具的 OpenRouter（统一路由与计费）",
+      "url": "https://github.com/monid-ai/monid",
+      "time": "2026-12-10",
+      "points": [
+        "6,910 stars｜TypeScript｜近 24h +341（trending 实测，2026-12-10 15:41；12-09 快照无此仓，未做差；MCP 复核 6,912 stars / TypeScript / MIT / topics ai-agents、developer-tools）",
+        "做什么：给 agent 工具做统一路由层，形态对标 OpenRouter 的模型路由，homepage monid.ai，fork 900、open issues 294，created 2026-08-26。",
+        "可复用点：把「工具 / 模型选择」从 agent 内部硬编码挪到可切换的路由层，便于按价格与能力换后端，我们做多模型接入时可直接借鉴这个抽象；路由效果与稳定性需自行实测。"
+      ],
+      "verdict": "观察",
+      "credibility": "高（GitHub trending 日榜 article.Box-row 浏览器渲染 DOM 实测，2026-12-10 15:41；stars today 为官方近 24h 增量；累计 stars 与语言取自同一行；已用登录态 GitHub MCP 交叉核对 stars / 语言 / 许可证）",
+      "tags": [
+        "热点仓库",
+        "AI"
+      ]
+    },
+    {
+      "id": "20261210-066",
+      "source": "星榜",
+      "title": "cathrynlavery/diagram-design — 给 Claude Code / Codex / Cursor 等用的排版级图表设计技能包",
+      "url": "https://github.com/cathrynlavery/diagram-design",
+      "time": "2026-12-10",
+      "points": [
+        "81,177 stars｜HTML｜近 24h +326（trending 实测，2026-12-10 15:41；12-09 快照无此仓，未做差）",
+        "做什么：面向 AI 编码助手的编辑级图表设计技能合集（54 个图示），适配 Claude Code、Codex、GitHub Copilot、Cursor、Factory Droid、Qoder、Pi 等。",
+        "可复用点：把「产出物的视觉规范」写成 agent 可调用的技能文件，而不是塞进人 prompt；我们做图表 / 报告类 agent 输出可直接复用这套模板与命名思路。"
+      ],
+      "verdict": "值得",
+      "credibility": "高（GitHub trending 日榜 article.Box-row 浏览器渲染 DOM 实测，2026-12-10 15:41；stars today 为官方近 24h 增量；累计 stars 与语言取自同一行）",
+      "tags": [
+        "热点仓库",
+        "AI"
+      ]
+    },
+    {
+      "id": "20261210-067",
+      "source": "星榜",
+      "title": "THU-MAIC/OpenMAIC — 一键进入的多智能体互动课堂（Open Multi-Agent Interactive Classroom）",
+      "url": "https://github.com/THU-MAIC/OpenMAIC",
+      "time": "2026-12-10",
+      "points": [
+        "46,590 stars｜TypeScript｜近 24h +289（trending 实测，2026-12-10 15:41；12-09 快照无此仓，未做差）",
+        "做什么：清华 MAIC 出品的多智能体互动学习环境，一个点击即可进入沉浸式多 agent 协作课堂。",
+        "可复用点：用多 agent 角色分工做教学 / 陪练场景；对我们做内部培训型 agent 有参考的是把每个 agent 的人设与流程固化成可复用配置文件，学习效果需自行实测。"
+      ],
+      "verdict": "观察",
+      "credibility": "高（GitHub trending 日榜 article.Box-row 浏览器渲染 DOM 实测，2026-12-10 15:41；stars today 为官方近 24h 增量；累计 stars 与语言取自同一行）",
+      "tags": [
+        "热点仓库",
+        "AI"
+      ]
+    },
+    {
+      "id": "20261210-068",
+      "source": "星榜",
+      "title": "ggml-org/llama.cpp — C/C++ 实现的本地 LLM 推理引擎",
+      "url": "https://github.com/ggml-org/llama.cpp",
+      "time": "2026-12-10",
+      "points": [
+        "138,499 stars｜C++｜近 24h +265（trending 实测，2026-12-10 15:41；12-09 快照无此仓，未做差）",
+        "做什么：老牌本地推理引擎，CPU 与端侧跑 GGUF 格式模型的事实标准之一，支持多硬件后端。",
+        "可复用点：端侧推理的量化格式与后端抽象仍值得跟进，对我们服务器侧价值有限；但可作为本地验证基线（同一 GGUF 本地跑一遍，对照服务侧数值）。"
+      ],
+      "verdict": "观察",
+      "credibility": "高（GitHub trending 日榜 article.Box-row 浏览器渲染 DOM 实测，2026-12-10 15:41；stars today 为官方近 24h 增量；累计 stars 与语言取自同一行）",
+      "tags": [
+        "热点仓库",
+        "AI"
+      ]
+    },
+    {
+      "id": "20261210-069",
+      "source": "星榜",
+      "title": "ethanplusai/sellbird — 跑在你自己的 Claude / ChatGPT 订阅上的开源外联平台",
+      "url": "https://github.com/ethanplusai/sellbird",
+      "time": "2026-12-10",
+      "points": [
+        "10,036 stars｜Python｜近 24h +264（trending 实测，2026-12-10 15:41；12-09 快照无此仓，未做差）",
+        "做什么：开源的销售外联平台（原名 Harvey），用你自己的 Claude 或 ChatGPT 套餐跑线索查找与外联流程，不额外消耗 API 额度。",
+        "可复用点：「订阅额度复用」正从终端工具扩散到业务应用层；我们内部工具若想零 API 成本跑批处理可参考其接入方式，订阅条款与合规边界需自行核实。"
+      ],
+      "verdict": "观察",
+      "credibility": "高（GitHub trending 日榜 article.Box-row 浏览器渲染 DOM 实测，2026-12-10 15:41；stars today 为官方近 24h 增量；累计 stars 与语言取自同一行）",
+      "tags": [
+        "热点仓库",
+        "AI"
+      ]
+    },
+    {
+      "id": "20261210-070",
+      "source": "星榜",
+      "title": "genspark-ai/genoffice — 带内置 AI agent 的开源 Office 套件（文档 / 表格 / PPT / PDF）",
+      "url": "https://github.com/genspark-ai/genoffice",
+      "time": "2026-12-10",
+      "points": [
+        "13,827 stars｜TypeScript｜近 24h +260（trending 实测，2026-12-10 15:41；12-09 快照无此仓，未做差）",
+        "做什么：免费开源的 AI Office 套件，覆盖 Docs、Sheets、Slides、PDF、Markdown、HTML 编辑器，并内置 AI agent。",
+        "可复用点：把「选区 / 整文档 → agent 改写」的交互做进编辑器本体，而不是外挂一个聊天框；我们做文档类产出流水线可借鉴这种编辑器与 agent 的耦合方式。"
+      ],
+      "verdict": "观察",
+      "credibility": "高（GitHub trending 日榜 article.Box-row 浏览器渲染 DOM 实测，2026-12-10 15:41；stars today 为官方近 24h 增量；累计 stars 与语言取自同一行）",
+      "tags": [
+        "热点仓库",
+        "AI"
+      ]
+    },
+    {
+      "id": "20261210-071",
+      "source": "星榜",
+      "title": "realidkroo/Mochy-Music — 用 Kotlin 写的极简本地音乐播放器",
+      "url": "https://github.com/realidkroo/Mochy-Music",
+      "time": "2026-12-10",
+      "points": [
+        "5,730 stars｜Kotlin｜近 24h +642（trending 实测，2026-12-10 15:41；12-09 快照做差 +865（37h 口径，仅作趋势佐证））",
+        "做什么：现代风格的本地音乐播放器，Kotlin 编写，主打干净外观与顺手操作（made with <3）。",
+        "可复用点：体量小、靠「做得干净」起量的产品形态，与我们内部小工具（单文件 / 单功能）的审美一致，可作 Kotlin 多端 UI 写法参考。"
+      ],
+      "verdict": "观察",
+      "credibility": "高（GitHub trending 日榜 article.Box-row 浏览器渲染 DOM 实测，2026-12-10 15:41；stars today 为官方近 24h 增量；累计 stars 与语言取自同一行）",
+      "tags": [
+        "热点仓库",
+        "其他领域"
+      ]
+    },
+    {
+      "id": "20261210-072",
+      "source": "星榜",
+      "title": "juspay/hyperswitch — 可组合的开源支付平台（PCI 合规，支持自托管）",
+      "url": "https://github.com/juspay/hyperswitch",
+      "time": "2026-12-10",
+      "points": [
+        "46,386 stars｜Rust｜近 24h +223（trending 实测，2026-12-10 15:41；12-09 快照无此仓，未做差）",
+        "做什么：Rust 写的开源支付路由与收单平台，支持 SaaS 与自托管两种形态，宣称 PCI compliant。",
+        "可复用点：强合规系统用 Rust + 清晰抽象层落地，是行业级可组合架构的成熟样本；合规声明需自行核实。"
+      ],
+      "verdict": "观察",
+      "credibility": "高（GitHub trending 日榜 article.Box-row 浏览器渲染 DOM 实测，2026-12-10 15:41；stars today 为官方近 24h 增量；累计 stars 与语言取自同一行）",
+      "tags": [
+        "热点仓库",
+        "其他领域"
+      ]
+    },
+    {
+      "id": "20261210-073",
+      "source": "星榜",
+      "title": "prettier/prettier — opinionated 的代码格式化工具",
+      "url": "https://github.com/prettier/prettier",
+      "time": "2026-12-10",
+      "points": [
+        "52,803 stars｜JavaScript｜近 24h +218（trending 实测，2026-12-10 15:41；12-09 快照做差 +202（37h 口径，仅作趋势佐证））",
+        "做什么：靠零配置统一代码风格成为事实标准的前端 / JS 生态格式化工具。",
+        "可复用点：「零配置 + 不可协商的风格」在团队里比规范文档有效；我们做代码生成与落盘时用固定 formatter 兜底，可直接借鉴这一做法。"
+      ],
+      "verdict": "观察",
+      "credibility": "高（GitHub trending 日榜 article.Box-row 浏览器渲染 DOM 实测，2026-12-10 15:41；stars today 为官方近 24h 增量；累计 stars 与语言取自同一行）",
+      "tags": [
+        "热点仓库",
+        "其他领域"
+      ]
+    },
+    {
+      "id": "20261210-074",
+      "source": "星榜",
+      "title": "bilawalsidhu/gods-eye-view — 浏览器里的开源间谍卫星实时模拟器（数据是真的）",
+      "url": "https://github.com/bilawalsidhu/gods-eye-view",
+      "time": "2026-12-10",
+      "points": [
+        "68,867 stars｜JavaScript｜近 24h +218（trending 实测，2026-12-10 15:41；12-09 快照无此仓，未做差）",
+        "做什么：把开源空间数据在浏览器里做成「上帝视角」实时态势模拟器（真实数据的 spy satellite simulator）。",
+        "可复用点：公开数据源 + 前端实时可视化 + 强叙事包装的组合，是做「一眼看懂」类对外产物的模板，对我们做运维态势大屏有参考。"
+      ],
+      "verdict": "观察",
+      "credibility": "高（GitHub trending 日榜 article.Box-row 浏览器渲染 DOM 实测，2026-12-10 15:41；stars today 为官方近 24h 增量；累计 stars 与语言取自同一行）",
+      "tags": [
+        "热点仓库",
+        "其他领域"
+      ]
+    },
+    {
+      "id": "20261210-075",
+      "source": "星榜",
+      "title": "microsoft/markitdown — 把各类文件与 Office 文档转成 Markdown 的 Python 工具",
+      "url": "https://github.com/microsoft/markitdown",
+      "time": "2026-12-10",
+      "points": [
+        "200,675 stars｜Python｜近 24h +204（trending 实测，2026-12-10 15:41；12-09 快照无此仓，未做差）",
+        "做什么：微软官方出品的文档转 Markdown 工具，覆盖 Office、PDF、HTML、图片等多格式抽取。",
+        "可复用点：文档统一转 Markdown 再喂模型是很多 RAG / agent 管线的第一步；边界待定：工具本身不含模型能力、主流用途是为 LLM 备料，故按「其他领域」收录。"
+      ],
+      "verdict": "观察",
+      "credibility": "高（GitHub trending 日榜 article.Box-row 浏览器渲染 DOM 实测，2026-12-10 15:41；stars today 为官方近 24h 增量；累计 stars 与语言取自同一行）",
+      "tags": [
+        "热点仓库",
+        "其他领域"
+      ]
+    },
+    {
+      "id": "20261210-076",
+      "source": "星榜",
+      "title": "goharbor/harbor — CNCF 毕业的开源容器镜像仓库",
+      "url": "https://github.com/goharbor/harbor",
+      "time": "2026-12-10",
+      "points": [
+        "30,150 stars｜Go｜近 24h +200（trending 实测，2026-12-10 15:41；12-09 快照做差 +180（37h 口径，仅作趋势佐证））",
+        "做什么：CNCF 毕业的容器镜像与 OCI 制品仓库，承载企业私有 registry 需求。",
+        "可复用点：制品库是模型 / 镜像交付的底座，我们的模型权重与镜像分发链路可参考其保留策略、复制与安全扫描模型。"
+      ],
+      "verdict": "观察",
+      "credibility": "高（GitHub trending 日榜 article.Box-row 浏览器渲染 DOM 实测，2026-12-10 15:41；stars today 为官方近 24h 增量；累计 stars 与语言取自同一行）",
+      "tags": [
+        "热点仓库",
+        "其他领域"
+      ]
+    },
+    {
+      "id": "20261210-077",
+      "source": "星榜",
+      "title": "grafana/loki — 类 Prometheus 的日志聚合系统",
+      "url": "https://github.com/grafana/loki",
+      "time": "2026-12-10",
+      "points": [
+        "29,633 stars｜Go｜近 24h +182（trending 实测，2026-12-10 15:41；12-09 快照做差 +175（37h 口径，仅作趋势佐证））",
+        "做什么：只索引标签、不索引全文的日志聚合系统，与 Grafana 生态配套。",
+        "可复用点：「只索引元数据」的成本取舍，对我们做大规模推理日志与链路留存时的存储选型有参考。"
+      ],
+      "verdict": "观察",
+      "credibility": "高（GitHub trending 日榜 article.Box-row 浏览器渲染 DOM 实测，2026-12-10 15:41；stars today 为官方近 24h 增量；累计 stars 与语言取自同一行）",
+      "tags": [
+        "热点仓库",
+        "其他领域"
+      ]
+    },
+    {
+      "id": "20261210-078",
+      "source": "星榜",
+      "title": "rancher/rancher — 完整容器管理平台（Kubernetes 多集群纳管）",
+      "url": "https://github.com/rancher/rancher",
+      "time": "2026-12-10",
+      "points": [
+        "26,418 stars｜Go｜近 24h +169（trending 实测，2026-12-10 15:41；12-09 快照做差 +243（37h 口径，仅作趋势佐证））",
+        "做什么：面向多集群的 Kubernetes 容器管理平台，提供集群接入、权限与应用部署界面。",
+        "可复用点：多集群统一纳管的权限与配置分发模型，是我们多套昇腾集群（D01 / D02 / D03）运维台可借鉴的抽象。"
+      ],
+      "verdict": "观察",
+      "credibility": "高（GitHub trending 日榜 article.Box-row 浏览器渲染 DOM 实测，2026-12-10 15:41；stars today 为官方近 24h 增量；累计 stars 与语言取自同一行）",
+      "tags": [
+        "热点仓库",
+        "其他领域"
+      ]
+    },
+    {
+      "id": "20261210-079",
+      "source": "星榜",
+      "title": "zeux/meshoptimizer — 网格优化库（让模型更小更快渲染）",
+      "url": "https://github.com/zeux/meshoptimizer",
+      "time": "2026-12-10",
+      "points": [
+        "9,428 stars｜C++｜近 24h +159（trending 实测，2026-12-10 15:41；12-09 快照做差 +167（37h 口径，仅作趋势佐证））",
+        "做什么：高性能网格优化库（顶点缓存 / 顶点取优 / 简化等），被多家引擎与渲染管线采用。",
+        "可复用点：单个 C++ 库做到行业基础设施级别的路径——小而专、接口窄、易嵌入，对我们写「可被多项目依赖的底层组件」是范例。"
+      ],
+      "verdict": "观察",
+      "credibility": "高（GitHub trending 日榜 article.Box-row 浏览器渲染 DOM 实测，2026-12-10 15:41；stars today 为官方近 24h 增量；累计 stars 与语言取自同一行）",
+      "tags": [
+        "热点仓库",
+        "其他领域"
+      ]
+    },
+    {
+      "id": "20261210-080",
+      "source": "星榜",
+      "title": "prometheus/prometheus — 监控指标与时序数据库系统",
+      "url": "https://github.com/prometheus/prometheus",
+      "time": "2026-12-10",
+      "points": [
+        "68,494 stars｜Go｜近 24h +153（trending 实测，2026-12-10 15:41；12-09 快照做差 +140（37h 口径，仅作趋势佐证））",
+        "做什么：事实标准的指标采集与时序数据库，也是 Kubernetes 生态默认的监控组件。",
+        "可复用点：拉取式采集 + 长周期存储 + 告警规则的分层，是推理服务可观测性（吞吐 / 排队 / TTFT）的标准做法，我们的 vLLM 监控面板可对标其指标命名与告警组织。"
+      ],
+      "verdict": "观察",
+      "credibility": "高（GitHub trending 日榜 article.Box-row 浏览器渲染 DOM 实测，2026-12-10 15:41；stars today 为官方近 24h 增量；累计 stars 与语言取自同一行）",
+      "tags": [
+        "热点仓库",
+        "其他领域"
+      ]
+    },
+    {
+      "id": "20261210-901",
+      "source": "创新",
+      "title": "QScientist：agent 为「当前这一个部署」自动搜出量化方案，并与底层 GPU kernel 协同设计（从「人挑通用配方」变成 per-deployment 搜索）",
+      "url": "https://arxiv.org/abs/2612.12957",
+      "time": "2026-12-08",
+      "points": [
+        "新在哪：对比对象是专家手工设计的通用量化方法（NVIDIA NVFP4、MACaQ、QuaRot/SpinQuant 等），它们的范式是「人提出一个量化方法，再去论证它在各种模型-硬件组合上都更好」。QScientist 换了范式两处：一是把「方案」整体交给 agent 搜索，而不是人挑一个通用配方——搜索空间包含 scaling 粒度、每投影 3 种舍入、权重/激活/KV-cache 分段配置与 kernel 实现；二是让 agent 与 GPU kernel 协同设计，搜索中 agent 会主动去吃目标硬件的原生原语，例如在 H200 上用 dp4a 整数点积做 INT8 激活、在 RTX PRO 6000 上用原生 FP4 转换指令做 3-bit KV cache，从而发现专家没有写出来过的混合精度组合。所以它不是又一种 scale 变体，而是把量化从「配方工程」改写成「面向具体部署的搜索 + 硬件原语反哺」。",
+        "实测数字（论文自报）：4 小时探索内发现的方案在匹配下游精度的前提下，比 SoTA MACaQ 快 1.26×（RTX PRO 6000）、比 NVIDIA NVFP4 快 1.23×（H200 + vLLM）；Qwen3.5-9B 上 Tight 方案精度 90.7%（BF16 90.5%）并取得 1.64× 加速，放宽质量预算的 Mid/Loose 相对 BF16 达 2.90×/3.15×、精度 88.8%，跑得比 Unsloth NVFP4 与 MACaQ 快 1.26×；搜索延长到 36 小时后 Tight 达 2.38× 加速（精度 90.0%），在精度与速度上同时超过 NVFP4。论文未给出开源仓库地址。",
+        "可用性与代价：值得（H800 线），昇腾线需重做搜索空间。昇腾线：D02（A2 910B3）正在跑 397B 量化与 qwen3.5-9b，正是「方案要针对部署定制」的典型场景；但论文搜索空间里的硬件原语是 CUDA 侧（dp4a、原生 FP4 转换、CUDA Core），昇腾 A2/A3 没有 NVFP4 原生格式，A3 的 FP8 形态与量程都不同，代理要「发现可用原语」就得把搜索空间换成 CANN 侧（哪些融合、哪些精度组合在 Cube/Vector 上真能跑），这不是换后端就行；310P 无低比特矩阵单元，价值低。H800 线：方法论可直接搬，把「方案搜索 + kernel 协同」接到我们自己的 vLLM/H800 部署上、用我们真实流量分布做 proxy。代价=需要一套可信的部署代理指标（论文自己用 runtime/quality proxy，proxy 失真会把方案带偏），4 小时量级的 agent 探索要在我们的成本模型里算账；复现难度中到高：论文未给仓库地址，方法可照论文自建，但评估 proxy 与 agent 搜索环是主要工作量。"
+      ],
+      "verdict": "值得",
+      "credibility": "论文自报（arXiv 2612.12957，cs.AI；RTX PRO 6000 与 H200 + vLLM，4 小时/36 小时两档搜索；未独立复现，论文未附开源仓库地址）",
+      "tags": [
+        "论文",
+        "量化",
+        "推理",
+        "可复用",
+        "需复现",
+        "交架构师"
+      ]
+    },
+    {
+      "id": "20261210-902",
+      "source": "创新",
+      "title": "BiTonic：把 NVFP4 KV cache 塞进 Hopper 的 FP8 tensor core 流水线（固定 scale 数值准备 + 在线 paged packing + 寄存器内直建 K）",
+      "url": "https://arxiv.org/abs/2612.13790",
+      "time": "2026-12-08",
+      "points": [
+        "新在哪：对比对象是三类既有做法——原生 NVFP4 KV（要 Blackwell，Hopper 上用不了）、Hopper 上先反量化回 BF16/FP8 再算 attention（省了带宽但 dequant 的计算与写回开销吃掉收益，论文定位为 DQ-induced compute stalls、operand-writeback stalls、wasted computation 三个瓶颈）、以及 BitDecoding 的 INT4 KV（另一套数值格式）。BiTonic 的新机制是三件协同：①固定 scale 的数值准备，把 NVFP4 的层级 scale 预先折成「用 FP8 即可重建」的固定尺度，并用 smoothing 处理重建范围约束；②在线 paged packing，写入时直接按分页布局打包，layout-matched update 让已缓存 entry 无需重打包就能喂给协同的 dequant+attention；③寄存器内直建 K（register-direct K reconstruction），重建在寄存器里完成不经显存往返。对照之下，FlashAttention-3 的混合精度路径要把 dequant 结果落到 buffer 再读回。",
+        "实测数字（论文自报）：NVIDIA H100 80GB（CUDA 12.9 / PyTorch 2.11），2K–128K context 下几何平均解码加速 2.60×（vs BF16 KV）、2.01×（vs FP8 KV）、2.29×（vs BitDecoding INT4）、2.54×（vs vLLM 的 NVFP4 KV），精度接近 BF16 KV（Qwen3-8B、Qwen3-30B-A3B、Olmo-3.1-32B-Think 上 AIME24/AIME25、ZebraLogic、GPQA-Diamond、MMLU-Pro、IFEval 六项）；集成进 vLLM 后端到端 output-token 吞吐 1.83–2.07×（Qwen3 8B/14B/30B-A3B 与 Llama-3.1-8B，max-model-len 40960）。实现为 CUDA + PTX，论文未给开源仓库地址。",
+        "可用性与代价：观察。H800 线：这是本期最接近「能直接搬」的一条——H800 就是 Hopper SM90，数值格式与 FP8 路径与论文一致，机制可整体搬到我们的 vLLM 部署上；代价是要自己把 kernel 接进 vLLM 插件路径并复跑那六项基准确认不掉点，论文的 vLLM 集成方式可直接参考。注意它与 KV 卸载线不是一件事：这是压缩格式与解码算子的融合，不是把 KV 放到 CPU/DRAM。昇腾线：A2/A3 都没有 NVFP4 原生格式，A3 有 FP8 但 packing 与重建路径要按 CANN 的 TBE/FlashAttentionScore 重写，而「layout-matched + 寄存器直建」是 CUDA/PTX 级实现技巧，昇腾上落到哪个算子未查到现成等价物；310P 无低比特支持，基本不适用。复现难度中：kernel 级实现，论文未附仓库地址，需自行照论文实现。"
+      ],
+      "verdict": "观察",
+      "credibility": "论文自报（arXiv 2612.13790，cs.AR/cs.AI/cs.LG；H100 PCIe 80GB + CUDA 12.9 + PyTorch 2.11，Qwen3/Llama-3.1 系列，六项基准；未独立复现，论文未附开源仓库地址）",
+      "tags": [
+        "论文",
+        "KV Cache",
+        "量化",
+        "推理",
+        "CUDA",
+        "需复现"
+      ]
+    },
+    {
+      "id": "20261210-903",
+      "source": "创新",
+      "title": "Corrected Fisher：线性注意力状态剪枝的「校准窗口偏差」修正（用 per-head 记忆长度 + 截断模型跨头校正 Fisher 重要性）",
+      "url": "https://arxiv.org/abs/2612.12939",
+      "time": "2026-12-08",
+      "points": [
+        "新在哪：对比对象是状态剪枝的三档做法——按局部误差分配容量的 DRRQR 一类、把校准窗口内信息增益当重要性的 Fisher 一类、以及带恢复微调的 DRRQR+RFT。本文的新发现是「重要性度量本身有偏」：用 2K 窗口测出的 Fisher 重要性会系统性低估记忆长度超过窗口的那些头；同一批文档把窗口从 2K 换成 32K，FDA 准确率从 22.52 跳到 39.24、平均检索准确率从 33.80 跳到 38.86，而困惑度几乎不动（两者都是 18.88）、zero-shot 最多差 0.6 分——也就是说这个偏差在困惑度与 zero-shot 上完全看不出来，只在检索任务上暴露。Corrected Fisher 的机制是 training-free：用每个头的记忆长度与校准窗口长度构造截断模型，估计窗口内观测到的时间贡献比例，据此跨头校正重要性，同时保留头内通道排序。这是「先质疑度量」而不是「再设计一个分配器」。",
+        "实测数字（论文自报）：Gated DeltaNet 1.3B 上，2K-token 校准的 Corrected Fisher 在检索上达到与 32K 窗口 Fisher 剪枝相当的水平，并优于带恢复微调的 DRRQR+RFT；30% keep 时主表为 FDA 36.24 / SWDE 37.30 / 平均检索 38.88 / RULER 40.75，原始 Fisher（2K 窗口）22.52 / 28.40 / 33.80 / 36.67，Fisher（32K 窗口）39.24 / 35.24 / 38.86 / 38.90，DRRQR 8.99 / 9.28 / 20.06 / 14.30，DRRQR+RFT 13.26 / 15.18 / 26.44 / 29.64，困惑度 18.95 与 Fisher 的 18.88 基本一致；在混合模型 Qwen3.5-2B 上同样改善检索；同类偏差在梯度式状态量化方法 GGA 上也存在，窗口修正同样受益。30% keep、A100 80GB、batch 256、1024-token prompt、CUDA graph、256 步解码的设定下，端到端解码吞吐相对稠密模型 2.03×。文中给出仓库链接 github.com/camail-official/LinearAttentionPruning，对比基线 StateQuant 见 github.com/HallerPatrick/StateQuant。",
+        "可用性与代价：观察（升级触发条件明确）。昇腾线：D02 在跑 qwen3.5-9b（混合线性注意力），线性注意力状态正是这套方法要剪的对象，机制与硬件无关，度量口径（困惑度看不出、检索才暴露）可以照抄进我们的评估体系；卡点在 vllm-ascend 的 DeltaNet/GDN 解码 kernel 是否暴露 per-head 状态容量接口——未查到 vllm-ascend 侧有可调 head capacity 的接口，要支持变长状态就得改 kernel，工程量中到高；A3（910_93）同理，A2 跑 397B 时状态更大、动机更强。H800 线：vLLM 侧有线性注意力模型路径，但同样要改 decode kernel。代价=定制变长状态 decode kernel + 搭建检索类评测（RULER/FDA/SWDE），后者我们目前没有；复现难度中到高：论文有仓库链接但是否含昇腾适配未查到，评测口径要先自己搭。"
+      ],
+      "verdict": "观察",
+      "credibility": "论文自报（arXiv 2612.12939，cs.LG；Gated DeltaNet 1.3B 与 Qwen3.5-2B，A100 80GB / RTX A5000 计时；仓库已给地址，未独立复现）",
+      "tags": [
+        "论文",
+        "KV Cache",
+        "推理",
+        "评测",
+        "可复用",
+        "需复现"
+      ]
+    },
+    {
+      "id": "20261210-904",
+      "source": "创新",
+      "title": "FacetMoE：细粒度 MoE 训练系统重设计（路由与 token 分发解耦→AllGather+ReduceScatter 替 All-to-All、高精度 router 上 Tensor Core、MXFP8 专家计算重构）",
+      "url": "https://arxiv.org/abs/2612.12992",
+      "time": "2026-12-08",
+      "points": [
+        "新在哪：对比对象是 MoE 稀疏通信的既有做法（按路由分发的 All-to-All）、硬件辅助稀疏通信的其它实现、以及通用训练栈 Megatron-Core 的 BF16 All-to-All 与 MXFP8 的 HybridEP / QuACK++。FacetMoE 的出发点是一个被忽略的执行特征变化：细粒度 MoE 激活更多更窄的专家时，「每 token 激活专家数上升→稀疏通信趋近稠密」「专家池变大→高精度路由成本上升」「同样算力摊到更多更窄专家→激活流量与临时存储上升、算术强度下降」，原来为粗粒度 MoE 设计的系统不能照搬。它的三件新机制是：①路由与 token 分发解耦，用硬件辅助的 AllGather + 反向 ReduceScatter 替代路由相关的稀疏 All-to-All，让通信能与 router 和专家计算同时重叠，并用硬件组播与双缓冲 chunk pipeline 进一步压通信量；②高精度 router 改用 windowed accumulation + FP32 merging 在 Tensor Core 上算，替代 CUDA Core FP32；③MXFP8 专家计算用 kernel fusion、共享 FP8 表示、片上激活重放来压访存与临时存储。",
+        "实测数字（论文自报）：MoE 层级别相对最快对比基线最高 2.50× 加速且数值精度相当；router 延迟比 CUDA Core FP32 降 25–67%，主配置下 router logits 与权重梯度的投影误差不匹配数从 CUDA Core FP32 的 79、链式 BF16 实现的 73 降到 14；端到端 FG-OLMoE 从零训练（8 GPU）与 Nemotron 3 Super 120B 继续预训练（64 GPU，各 1.05B token）上，相对 Megatron-Core 的 BF16 All-to-All 训练更快、峰值显存分别降 66% 与 17%；相对 MXFP8 HybridEP 两次训练都快 1.38×、峰值显存分别降 54% 与 22%，验证 loss 相当。论文未给开源仓库地址。",
+        "可用性与代价：观察。昇腾线：这是本期对我们最对口的一条——397B MoE 与 A3 跨机 PP4×TP16 的场景正是「专家并行通信 + 高精度路由」的痛点，「路由与分发解耦、用 AllGather/ReduceScatter 替小消息 All-to-All」在 HCCL 上有对应实现，且大块 AllGather/ReduceScatter 通常比路由相关的小消息 All-to-All 更省时，思路可迁。但整套实现绑在 CUDA Core、Tensor Core 与 MXFP8 上：A3 的 MXFP8 支持与 A2 不同，Ascend 侧要重做 MXFP8 专家 kernel 与融合，代价大；它还以「细粒度 MoE」为前提，我们 397B 的专家粒度是否如此，官方说明未查到。H800 线：MXFP8 在 H200 可用，改造路径最短。代价=通信模式改造牵动整条 EP 流水线，属训练框架级改动；复现难度高（120B 训练级实验、多机多卡），论文未附仓库地址。"
+      ],
+      "verdict": "观察",
+      "credibility": "论文自报（arXiv 2612.12992，cs.DC；8 GPU 与 64 GPU 两档，FG-OLMoE 与 Nemotron 3 Super 120B；未独立复现，论文未附开源仓库地址）",
+      "tags": [
+        "论文",
+        "MoE",
+        "训练",
+        "通信优化",
+        "算子融合",
+        "需复现"
+      ]
+    },
+    {
+      "id": "20261210-905",
+      "source": "创新",
+      "title": "Blaze：可移植内核 DSL + 可验证编译器（.blz 类型化循环 + Lum 声明式调度 + MLIR 降到 6 个后端，Lean 4 定理 + Z3 + f64 影子双跑）",
+      "url": "https://arxiv.org/abs/2612.13627",
+      "time": "2026-12-08",
+      "points": [
+        "新在哪：对比对象是三条既有路线——CUDA/Triton（绑死 NVIDIA 生态）、TVM/MLIR 类编译栈（有 IR 但缺形式化验证与端到端可移植承诺）、以及手写厂商汇编或专用 kernel（性能最好但无法跨平台）。Blaze 两端都动：前端用 .blz 类型化循环语言（普通标量循环 over typed view，配 23 种声明式 quant<F> 量化格式）与 Lum 声明式调度语言（loop normalization、target-independent fusion planning、--autodiff 在融合之前做循环微分并重放归约），二者 lower 成硬件中立的 tile 程序 blaze_tile.program（21 个 tile 原语 load/mma/apply/reduce/scan/stencil/fork-join/online_update/rescale/store_normalized，tile 维度只按轴角色 Parallel/Repeat/Depth 标注）；后端用 MLIR 降到 6 个原生后端（NVIDIA CUDA/PTX、AMD ROCm/HSACO、Apple Metal、Arm SME、x86-64 NEON、Apple ANE）。范式新点是「把内核正确性做成编译器的可验证义务」：四道验证——verify-spec 查点头校验 + 22 条 hash 锚定的 Lean 4 编译器定理 + 每次编译的 Z3 与 IR 检查（--verify）+ float64 影子双发运行，产出独立 C-ABI 共享库并支持 @graph capture/replay。",
+        "实测数字（论文自报，数字以论文图表为准、我未能逐格取到）：论文声明在 NVIDIA Blackwell/Ada、AMD Instinct MI350X、Apple Silicon、x86-64 CPU 上不链接任何厂商数学库，匹配或超过专用推理引擎与 torch.compile；表内含 B200/B300 与 MI350X 上对 vLLM/SGLang/Modular MAX 的对比（decode 端出现 0.97× 这一非加速点，prefill 128K 端有更高区间）、MI350X 矩阵核心 GEMM 的两遍硬件计数器表（Table 9）、RTX 4090 上 22 个 HF 与视觉模型运行、AMD Zen 4 AVX-512 CPU 上 clean-room 编码代理内核对标 Mojo 的代码行数比较、Apple M4 ANE 上 CoreML 对比等。已查来源：arxiv.org/html/2612.13627v1（抽取出的加速比多处为数学占位符，未取到确切值）、论文自带的表格标题与正文结论；论文声明 2026-12 开源编译器，未查到具体仓库地址。",
+        "可用性与代价：观察（价值在设计与验证方法，不在直接拿来用）。对我们最直接的相关面是我们自己的算子 DSL 栈（CANNBotDSL / Ascend C 侧）：Blaze 的「类型化循环 + 声明式调度 + 硬件中立 tile IR」与我们「写一遍算子、跨硬件生成」的诉求同构；「编译器规则用 Lean 4 定理锚定 + 每次编译 Z3 检查 + f64 影子双跑」这套验证链恰恰是我们现在最缺的——我们靠 golden 比对与手写 ST，缺的是对调度层规则本身的证明。可当天就借的两件小事：①把调度抽成声明式、可被编译器检查的一层；②给调度后端加一条 f64 影子双跑门禁。但落地代价大：Blaze 没有 CANN/Ascend 后端，我们要给它加昇腾后端等于自己写一个 CANN codegen，工作量以人年计，短期不现实；复现=读论文 + 自建，成本高。升级触发条件：若我们决定做跨后端算子 DSL 的形式化验证层，就把它当参考实现。"
+      ],
+      "verdict": "观察",
+      "credibility": "论文自报（arXiv 2612.13627，cs.PL/cs.AR/cs.DC/cs.LG，23 页；多后端对比表与硬件计数器为论文自测，部分加速比在我抽取的 HTML 里为数学占位符未取到确切值；论文声明 2026-12 开源编译器，但论文本身未附仓库地址）",
+      "tags": [
+        "论文",
+        "算子融合",
+        "开源",
+        "可复用",
+        "交架构师",
+        "其他领域"
+      ]
+    },
+    {
+      "id": "20261210-906",
+      "source": "创新",
+      "title": "vla-hip：单个 HIP 引擎跑 11 个 VLA 策略（AMD APU iGPU + 为少行矩阵定制的 GEMM/attention kernel + 参考实现数值门禁）",
+      "url": "https://arxiv.org/abs/2612.13120",
+      "time": "2026-12-08",
+      "points": [
+        "新在哪：对比对象是 vla.cpp 的 ROCm 后端（只跑 3 个策略、BF16）、FlashRT 的新 RDNA 后端（同样只 3 个、BF16），以及通用 PyTorch（无融合 kernel、低比特路径缺失）。本文把它做成单个引擎同时跑 11 个开源 VLA 策略，新机制有两层：一是 kernel 形态——为 VLA 调用特有的「少行矩阵」（batch 极小）定制 GEMM 与 attention kernel，消融显示增益来自 kernel 形态而非 launch 开销（graph capture 对时延影响 ≤2%）；二是工程机制 reference-gated numerics：每个模型都与独立 CPU 参考实现做数值门禁（有 C++ 参考的模型 action cosine ≥ 0.9999）、每次发布与上一版逐位比对、每个模型还跑仿真闭环且任务成功率与参考引擎一致。范式新点是把「参考实现」从对拍脚本升级为发布门禁。",
+        "实测数字（论文自报）：AMD Ryzen AI Max+ 395 的 Radeon 8060S 集成 GPU（gfx1151）上，比 CPU 参考引擎快 7.9–22.7×，比 vla.cpp 自家 ROCm 后端快 2.4–8.1×，比同 GPU 上最优 PyTorch 配置快 1.7–3.7×，单次推理能耗比 vla.cpp 引擎低 3–13×；GEAR-SONIC 整机栈（仿真 Unitree G1）上同一个 GR00T N1.7 checkpoint 的「观测→动作」时延约为 PyTorch ROCm 路径的一半（约 65ms vs 123ms，控制频率 5Hz），并维持 30 分钟。覆盖 11 个策略：SmolVLA、pi0.5、GR00T N1.7、VLA-JEPA、TurboVLA、VLA-Adapter、Xiaomi-Robotics-0/-1、LingBot-VLA-V2、X-VLA、LingBot-VA。代码、门禁与全部测量脚本开源。",
+        "可用性与代价：不值得（前提：我们在做机器人 VLA 端侧部署、且平台是 AMD APU/Ryzen AI 体系）。我们栈上没有机器人 VLA 业务线，也没有任何 AMD 平台（H800 与昇腾 A2/A3/310P/A5），论文的关键前提——gfx1151 iGPU、HIP 与 RDNA 生态——在我们这里全部不成立，硬件不可得、场景不存在，因此不列为跟进项。但有一条工程规矩值得直接抄进我们的算子交付流程：把「与独立参考实现做数值门禁 + 逐版逐位比对」固化成 CI 门禁；它用 action cosine ≥ 0.9999 做门禁，对应到我们的昇腾算子就是与 CPU golden 做逐点比对 + 位级 diff 报告，这条在算子线成本低、收益直接。代价=本条无跟进代价（前提不成立）；复现难度对本条不适用，若只复用其「少行矩阵 kernel 形态」的经验，看它的消融结论即可。"
+      ],
+      "verdict": "不值得",
+      "credibility": "论文自报（arXiv 2612.13120v2，cs.RO/cs.LG/cs.PF，16 页 7 图；AMD Ryzen AI Max+ 395 集成 GPU 仿真闭环，代码与测量脚本开源；未独立复现）",
+      "tags": [
+        "论文",
+        "推理",
+        "开源",
+        "其他领域",
+        "需复现"
+      ]
+    }
+  ]
+}
