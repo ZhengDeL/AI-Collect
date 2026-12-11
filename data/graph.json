@@ -1,9 +1,9 @@
 {
  "schema_version": "1.0",
- "generated_at": "2026-12-11T11:39:25+08:00",
+ "generated_at": "2026-12-12T04:30:28+08:00",
  "counts": {
-  "nodes": 328,
-  "edges": 347
+  "nodes": 338,
+  "edges": 357
  },
  "views": [
   {
@@ -18000,6 +18000,976 @@
    "updated_by": "案例"
   },
   {
+   "id": "case/20261212-01",
+   "type": "case",
+   "name": "Falcon-H1（0.5B / 1.5B / 34…",
+   "one_line": "小模型与中型混合架构（Mamba2 + Attention 混合，Falcon-H1 家族）：1.5B GSM8K 78.0%/78.5%，34B TP4 NPUGraph 吞吐 49.95 tok/s（TP2 Eager 15.27，3.",
+   "why": "Falcon-H1（0.5B / 1.5B / 34B-Instruct，Attention+Mamba2 混合）在 8×910B3 上跑通 SGLang Ascend NPU 后端：1.5B GSM8K 78.0%/78.5%，34B TP4 NPUGraph 吞吐 49.95 tok/s（TP2 Eager 15.27，3.27×）",
+   "principle": "起服方式：SGLang serve（Ascend NPU 后端 + NPUGraph + Mamba2 融合开关）　关键参数：--enable-npu-graph；TP=1；TP=2；TP=4；--load-format dummy；SGLANG_NPU_FUSED_MAMBA_NORM；SGLANG_NPU_HOIST_MAMBA_VIEWS；--disable-radix-cache；512 input / 128 output tokens；concurrency 16；seeds [42, 123, 2026]；32 prompts　说明：原文只给参数矩阵与测试脚本路径（test/registered/npu/llm_models/test_npu_falcon_h1_34b.py，TP=4），未给逐字完整 serve 命令行；34B 测速用 --load-format dummy 造权重，3 个 seed × 32 prompts × 512/128 token，concurrency 16",
+   "stack": [
+    "ascend"
+   ],
+   "domains": [
+    "serving"
+   ],
+   "engines": [
+    "sglang"
+   ],
+   "hardware_scope": [
+    "A2 / 910B / ascend910b3（Atlas A2，Ascend910B3）"
+   ],
+   "gain": [
+    {
+     "metric": "精度",
+     "value": "1.5B-Instruct 200 题 5-shot GSM8K：TP=1 Accuracy=0.780（156/200）、Invalid=0.000；TP=2 Accuracy=0.785（157/200）、Invalid=0.000；0.5B-Instruct TP=1 对 HF bfloat16（16 prompts）mean_topk_logprob_cos=0.999951（min 0.999913）、top1_match_rate=1.0000；34B 精确 4 ",
+     "source": "https://github.com/sgl-project/sglang/pull/57174",
+     "evidence": "A"
+    },
+    {
+     "metric": "吞吐",
+     "value": "1.5B GSM8K TP=1 75.52 tok/s、TP=2 130.78 tok/s；34B（72 层 dummy 权重，8×910B3，512 in/128 out，concurrency 16）：Baseline TP=2 Eager 15.27±0.381 tok/s → Opt-1 TP=4 Eager 21.14±1.496 → Opt-2 TP=4 NPUGraph 49.65±1.406 → Opt-3 TP=4 NPUGraph+D2 ON 49.947",
+     "source": "https://github.com/sgl-project/sglang/pull/57174",
+     "evidence": "A"
+    },
+    {
+     "metric": "延迟",
+     "value": "TTFT 均值 24249.99±2833.951 ms（TP=2 Eager）→ 3947.05±479.338（TP=4 Eager）→ 3112.78±47.844（TP=4 NPUGraph）→ 3164.36±138.895（+D2）；TPOT 473.59±4.272 → 530.52±27.014 → 241.92±4.031 → 240.45±4.582 ms；E2EL 56533.42±4386.83 → 40152.35→19634.61→19573.01",
+     "source": "https://github.com/sgl-project/sglang/pull/57174",
+     "evidence": "A"
+    },
+    {
+     "metric": "显存/内存",
+     "value": "权重/卡 33.21 GB（TP=2）→ 17.26 GB（TP=4）；TP=4 NPUGraph capture 后剩 11.02 GB 空闲；max_req 9 → 41",
+     "source": "https://github.com/sgl-project/sglang/pull/57174",
+     "evidence": "A"
+    },
+    {
+     "metric": "并发指标",
+     "value": "concurrency 16（32 prompts，3 seed）",
+     "source": "https://github.com/sgl-project/sglang/pull/57174",
+     "evidence": "A"
+    },
+    {
+     "metric": "TTFT",
+     "value": "24249.99±2833.951 ms → 3164.36±138.895 ms（7.66×）",
+     "source": "https://github.com/sgl-project/sglang/pull/57174",
+     "evidence": "A"
+    },
+    {
+     "metric": "TPOT",
+     "value": "473.59±4.272 ms → 240.45±4.582 ms",
+     "source": "https://github.com/sgl-project/sglang/pull/57174",
+     "evidence": "A"
+    },
+    {
+     "metric": "量化",
+     "value": "无量化，BF16 原权重",
+     "source": "https://github.com/sgl-project/sglang/pull/57174",
+     "evidence": "A"
+    },
+    {
+     "metric": "结论",
+     "value": "D2 消融（SGLANG_NPU_FUSED_MAMBA_NORM + SGLANG_NPU_HOIST_MAMBA_VIEWS）：TP=4 NPUGraph ON 49.947 vs OFF 48.903 tok/s（+2.13%，三 seed 全胜），TP=2 ON 29.923 vs OFF 29.380（+1.85%）；单测 CPU-CI 20 passed + 8 subtests（24.39 s）、910B3 卡 4 20 passed + 8 subtests（",
+     "source": "https://github.com/sgl-project/sglang/pull/57174",
+     "evidence": "A"
+    }
+   ],
+   "pitfalls": [
+    {
+     "hit": "NPU 上转置的 F.conv1d 在 AICore 上触发 MTE 0x10000 对齐故障（ssd_chunk_state.py / ssd_combined.py）",
+     "fix": "根因：channels-first 的 Mamba2 conv state 池在 NPU 上没有保证连续，conv1d 的转置输入不满足 AICore 对齐要求　修法：在 ssd_chunk_state.py 与 ssd_combined.py 的 NPU 路径加 .contiguous() 守卫；同时在 mamba_ssm.py 里修掉 (0, 0) tuple stride 与 softplus 处理"
+    },
+    {
+     "hit": "Falcon-H1-34B 想开 TP=4 时被 n_groups 分片断言拦住（34B 的 n_groups=2）",
+     "fix": "根因：mamba.py 里 n_groups 的 sharding 断言过严，不允许 tp_size > n_groups　修法：放宽为 tp_size % n_groups == 0，TP=4 即可分片；同时用 compact (*prefix_dims, n_groups) FP32 sq_sums 做两趟 1 行 SIMD Triton AllReduce，payload 比 all_gather 小 2048×"
+    },
+    {
+     "hit": "完整 34B（68 GB）权重下载慢到无法完成（实测约 4.35 MB/s）",
+     "fix": "根因：公共出口 EIP 带宽不足　修法：性能测速改用 --load-format dummy；精度对齐用精确维度的 4 层切片（hidden_size=5120, n_groups=2, d_state=256）；完整 34B 精度用例（TP=4, accuracy=0.85）登记到 A3 nightly CI（仅 --collect-only 验证，未真机跑）"
+    }
+   ],
+   "maturity": "experimental",
+   "urls": [
+    "https://github.com/sgl-project/sglang/pull/57174"
+   ],
+   "evidence": "A",
+   "status": "candidate",
+   "tags": [
+    "实战案例",
+    "昇腾"
+   ],
+   "changelog": [
+    {
+     "date": "",
+     "change": "收录自案例库"
+    }
+   ],
+   "updated_at": "2026-11-22",
+   "updated_by": "案例"
+  },
+  {
+   "id": "case/20261212-02",
+   "type": "case",
+   "name": "thinkingmachines/Inkling 9…",
+   "one_line": "大模型与 MoE（70B+，975B BF16，四节点 64 die TP=64）：GSM8K 97.50%（200 题）/ 98.33%（greedy 300 题），权重加载 32m57s，吞吐 15.29–38.9 tok/s",
+   "why": "thinkingmachines/Inkling 975B BF16 在 4 节点 64 die Ascend 910C 上跑通 SGLang NPU：GSM8K 97.50%（200 题）/ 98.33%（greedy 300 题），权重加载 32m57s，吞吐 15.29–38.9 tok/s",
+   "principle": "起服方式：SGLang serve（多机 TP=64 + ACLGraph Decode + MTP NEXTN）　关键参数：TP=64；ACLGraph Decode bs=32；--cuda-graph-max-bs-decode 32；--enable-multi-layer-eagle；--weight-loader-disable-mmap；parallel=8；max_new_tokens=8192；max_tokens=8192；greedy temp=0；TP=1 Eager；TP=1 ACLGraph；TP=2 ACLGraph；TP=8 ACLGraph；MTP NEXTN　说明：原文未给逐字完整 serve 命令行，给的是配置矩阵与参数；GSM8K 精度用 parallel=8、max_new_tokens=8192；单节点矩阵含 TP=1 Eager / TP=1 ACLGraph / TP=2 ACLGraph / TP=8 ACLGraph / MTP NEXTN 五种形态",
+   "stack": [
+    "ascend"
+   ],
+   "domains": [
+    "parallel"
+   ],
+   "engines": [
+    "sglang"
+   ],
+   "hardware_scope": [
+    "A3 / 910C / ascend910_9391（Atlas A3，Ascend910C）"
+   ],
+   "gain": [
+    {
+     "metric": "精度",
+     "value": "975B Skill GSM8K（N=200，4 节点 64 die，TP=64，ACLGraph Decode bs=32，parallel=8，max_new_tokens=8192）Accuracy=97.50%（195/200）、invalid=0.0%（0/200）、passed=true、69,832 tok；Upstream-matched Greedy GSM8K（N=300，temp=0）Accuracy=98.33%（295/300）、invalid=0.",
+     "source": "https://github.com/sgl-project/sglang/pull/57279",
+     "evidence": "A"
+    },
+    {
+     "metric": "吞吐",
+     "value": "bs=1 ACLGraph decode 15.29–15.34 tok/s；Skill GSM8K（N=200，parallel=8）26.18 tok/s；Greedy GSM8K（N=300）平均 25.72 tok/s、稳态 38.9 tok/s（106,746 tokens）",
+     "source": "https://github.com/sgl-project/sglang/pull/57279",
+     "evidence": "A"
+    },
+    {
+     "metric": "显存/内存",
+     "value": "每 die 28.74 GB 权重 + 17.96 GB KV cache（228K SWA + 2.28M Full tokens）",
+     "source": "https://github.com/sgl-project/sglang/pull/57279",
+     "evidence": "A"
+    },
+    {
+     "metric": "起服/加载",
+     "value": "975B BF16 权重加载（1.8 TB，4 节点 64 die，TP=64）32m 57s（18.14 s/it，较原路径加速 21.5×，靠 NPU 侧加载后 de-interleave + --weight-loader-disable-mmap）；ACLGraph Decode Capture 26.18 s（--cuda-graph-max-bs-decode 32）",
+     "source": "https://github.com/sgl-project/sglang/pull/57279",
+     "evidence": "A"
+    },
+    {
+     "metric": "KV Cache",
+     "value": "每 die 17.96 GB（228K SWA + 2.28M Full tokens）",
+     "source": "https://github.com/sgl-project/sglang/pull/57279",
+     "evidence": "A"
+    },
+    {
+     "metric": "单并发指标",
+     "value": "bs=1 ACLGraph decode 15.29–15.34 tok/s",
+     "source": "https://github.com/sgl-project/sglang/pull/57279",
+     "evidence": "A"
+    },
+    {
+     "metric": "并发指标",
+     "value": "parallel=8",
+     "source": "https://github.com/sgl-project/sglang/pull/57279",
+     "evidence": "A"
+    },
+    {
+     "metric": "量化",
+     "value": "无量化，BF16 原权重；NPU 侧加载后 de-interleave 专家 w13_weight（先分片到 rank 本地 HBM，再 param.data.copy_(deinterleave_gate_up(param.data, dim=1))），TP=64 时 host RAM 压力降 64×",
+     "source": "https://github.com/sgl-project/sglang/pull/57279",
+     "evidence": "A"
+    },
+    {
+     "metric": "结论",
+     "value": "单节点矩阵 KL：TP=1 0.000169、TP=8 0.001134、MTP 0.000564；NPU 端 Triton Extend Attention 调参 BLOCK_M=32 / BLOCK_N=32 / num_warps=4（910C 192 KB UB）",
+     "source": "https://github.com/sgl-project/sglang/pull/57279",
+     "evidence": "A"
+    }
+   ],
+   "pitfalls": [
+    {
+     "hit": "Ascend 910C Mix-Core（AIC+AIV）FFTS+ 死锁，报 507014 aicore timeout（SWA + prefix cache 场景）",
+     "fix": "根因：_fwd_kernel / _fwd_kernel_unified 里在 AIV 上算 SKIP_TILE = tl.max(tl.max(final_mask)) == 0，再在 AIC 的 tl.dot(...) 外面套运行时 if not SKIP_TILE 分支；前缀命中的 SWA batch 会跳过 tile，于是跨核 FFTS+ 同步死锁（复现例 prefix=511, extend=94, grid=(1, 1, 3)）　修法：Stage-1 前缀循环改用标量 prefix_start 窗口界（对齐 Stage-2 的 extend_start），并加 DISABLE_SKIP_TILE: tl.constexpr = False（启动时置 _is_npu），在 NPU 上编译期彻底消掉 SKIP_TILE 分支"
+    },
+    {
+     "hit": "Ascend 910C MTE2 SMMU page fault 0x800000",
+     "fix": "根因：Triton-Ascend 6-stream ShortConv kernel 里 GM load 索引未做边界保护（bool.to(bf16) 转换与未 clamp 的索引）　修法：新增 python/sglang/kernels/ops/mamba/inkling_sconv_triton.py，用 BLOCK_T=4 / BLOCK_D=128 自动调参，把 bool.to(bf16) 换成 != 0 + tl.where，并把 GM load 索引 clamp（safe_t / safe_shifted / safe_prefix_pos 带 t_mask &）"
+    },
+    {
+     "hit": "CUDA-only 内核在 NPU 上被静默选中",
+     "fix": "根因：torch_npu 的 transfer_to_npu 把 .is_cuda 别名成 True，只判 .is_cuda 的守卫在 NPU 上失效　修法：所有 CUDA-only 分支加显式 is_cuda() 守卫（silu_and_mul_triton、InklingGate、renorm_topk_logits_scaled、fused_extend_sconv_metadata、dense_mlp 的 @torch.compile(fullgraph=True) 与 process_weights_after_loading 等）"
+    }
+   ],
+   "maturity": "experimental",
+   "urls": [
+    "https://github.com/sgl-project/sglang/pull/57279"
+   ],
+   "evidence": "A",
+   "status": "candidate",
+   "tags": [
+    "实战案例",
+    "昇腾"
+   ],
+   "changelog": [
+    {
+     "date": "",
+     "change": "收录自案例库"
+    }
+   ],
+   "updated_at": "2026-11-22",
+   "updated_by": "案例"
+  },
+  {
+   "id": "case/20261212-03",
+   "type": "case",
+   "name": "DeepSeek-V4-Flash-Vision-E…",
+   "one_line": "视觉与多模态（VLM，DeepSeek-V4-Flash-Vision-Exp）：NPU 端图像预处理 device 加速 59.98×、多图 packed ViT 加速 3.75×，路由失配与 NPUGraph replay 差异均为 0",
+   "why": "DeepSeek-V4-Flash-Vision-Exp 适配 Ascend NPU：NPU 端图像预处理 device 加速 59.98×、多图 packed ViT 加速 3.75×，路由失配与 NPUGraph replay 差异均为 0",
+   "principle": "起服方式：SGLang serve（视觉 V4 + NPU 端图像预处理 + packed ViT）　关键参数：SGLANG_NPU_DSV4_ON_DEVICE_PREPROCESS；has_dsv4_vision；use_vision_topk；flatten_batch=True；cu_seqlens；force_native=True；language_model_only；prefill_cuda_graph_runner.is_dsv41_model；image token 129264　说明：原文未给逐字 serve 命令行；给的是路由/开关口径：NPU 端预处理由 SGLANG_NPU_DSV4_ON_DEVICE_PREPROCESS 控制并有 CPU/PIL 回退；视觉 V4 走 dsv41 chat 编码（发一次 image token 129264），文本 V4 仍走 dsv4；教程示例为 W8A8/ModelSlim + 显式 DeepEP，而登记的 nightly 测试用 BF16 checkpoint 且关闭 prefill/decode CUDA graph，两者配置不可混谈",
+   "stack": [
+    "ascend"
+   ],
+   "domains": [
+    "multimodal"
+   ],
+   "engines": [
+    "sglang"
+   ],
+   "hardware_scope": [
+    "A2 / 910B / ascend910b3（Atlas A2，Ascend910B3）"
+   ],
+   "gain": [
+    {
+     "metric": "精度",
+     "value": "预处理最大绝对误差 0.015625、最小余弦 0.9999990463（严格 1.5-ULP 检查为 false）；matched-FP32 ViT 余弦 1.0000002384、相对 L2 4.9654061806e-06；五 seed BF16 ViT 余弦 0.9976652503、BF16 Aligner 余弦 0.9989654064；packed-vs-sequential BF16 余弦 0.9984273314、FP32 余弦 0.9999998808、F",
+     "source": "https://github.com/sgl-project/sglang/pull/57206",
+     "evidence": "A"
+    },
+    {
+     "metric": "吞吐",
+     "value": "NPU 端预处理 device 均值 0.5199 / 0.3607 / 0.4186（Opt-1/2/3），device 加速 26.5332× / 52.2706× / 59.9839×；预处理 E2E 均值 4.3789 / 5.1347 / 5.6228，E2E 加速 2.5947× / 3.7776× / 4.7517×；单图 ViT 均值 79.2644 / 80.9657 / 79.6475 / 94.8700；四图顺序 ViT 328.1210 / 300.7",
+     "source": "https://github.com/sgl-project/sglang/pull/57206",
+     "evidence": "A"
+    },
+    {
+     "metric": "量化",
+     "value": "ModelSlim force_native=True 时保留原生 FP32 bias-free RMSNorm 并绕过量化 bias-add 包装；非 native 量化路径保持既有 zero-bias 行为",
+     "source": "https://github.com/sgl-project/sglang/pull/57206",
+     "evidence": "A"
+    },
+    {
+     "metric": "结论",
+     "value": "样本口径：R0 的 CPU 预处理用 25 个样本；Opt-1～Opt-3 用 seeds [42, 123, 2026, 7, 99] 与五种图尺寸 448×448 / 640×480 / 1120×140 / 140×1120 / 1280×960；四图异构网格 [32,32] / [35,46] / [32,24] / [24,32]；原文明确「单图延迟不声称改善」，分轮绝对值变化不代表回归",
+     "source": "https://github.com/sgl-project/sglang/pull/57206",
+     "evidence": "A"
+    }
+   ],
+   "pitfalls": [
+    {
+     "hit": "TypeError: Missing required field - 'kv_source_layer_ids'（R0 基线）",
+     "fix": "根因：带视觉的 V4 config 缺少可选字段默认值，config 别名归一（num_hash_layers/n_hash_layers、sliding_window/window_size）也没给兜底　修法：为 kv_source_layer_ids 等可选字段提供默认值；别名归一时若两个字段冲突则直接拒绝"
+    },
+    {
+     "hit": "多图 ViT 输出跨图注意力混合（视觉结果串图）",
+     "fix": "根因：packed 后的 TND patch 没有把 per-image grids 与 cumulative cu_seqlens 传进 SDPA 路径，注意力看不到图边界　修法：ViT.forward_packed 传 concatenated unpadded TND patches + per-image grids + cumulative cu_seqlens + concatenated per-image 2D RoPE；vision attention 配 flatten_batch=True 并把 cu_seqlens 透传到 VisionSdpaAtte"
+    },
+    {
+     "hit": "导入 NPU kernel 支撑的模块导致 CPU 测试桩失效",
+     "fix": "根因：has_dsv4_vision 在模块顶层被 import，CPU 测试尚未安装桩就被拉起 NPU 依赖　修法：把 has_dsv4_vision 的 import 延迟到 _get_processor 内部；processor 与 chat 路由按 has_dsv4_vision 分派"
+    }
+   ],
+   "maturity": "experimental",
+   "urls": [
+    "https://github.com/sgl-project/sglang/pull/57206"
+   ],
+   "evidence": "A",
+   "status": "candidate",
+   "tags": [
+    "实战案例",
+    "昇腾"
+   ],
+   "changelog": [
+    {
+     "date": "",
+     "change": "收录自案例库"
+    }
+   ],
+   "updated_at": "2026-11-22",
+   "updated_by": "案例"
+  },
+  {
+   "id": "case/20261212-04",
+   "type": "case",
+   "name": "SD3 Medium 的 MMDiT 注意力在 As…",
+   "one_line": "T2I，Stable Diffusion 3 Medium）：1024×1024/28 步 5.679 s（较同卡上游 SDPA 降 7.11%），SSIM 0.9020 / PSNR 20.89 dB",
+   "why": "SD3 Medium 的 MMDiT 注意力在 Ascend 910_9362 上改用 CANN 融合推理算子：1024×1024/28 步 5.679 s（较同卡上游 SDPA 降 7.11%），SSIM 0.9020 / PSNR 20.89 dB",
+   "principle": "起服方式：SGLang 多模态生成（原生 Diffusers checkpoint + NPU 融合 MMDiT 注意力）　关键参数：SGLANG_SD3_MODEL_PATH=\"$MODEL_PATH\"；1024 × 1024；28 steps；CFG 7；seed 42；512 × 512, four-step；python -m pytest -q python/sglang/multimodal_gen/test/unit/test_sd3_ascend_attention.py python/sglang/multimodal_gen/test/unit/test_validate_sd3.py；SGLANG_SD3_MODEL_PATH=\"$MODEL_PATH\" python -m pytest -q python/sglang/multimodal_gen/test/single_test_file/test_sd3_ascend.py　说明：原文给的是 pytest 校验命令与出图参数（分辨率 / 步数 / CFG / seed），未给逐字 serve 命令行；每次计时请求都会执行 CLIP 双编码器、T5",
+   "stack": [
+    "ascend"
+   ],
+   "domains": [
+    "multimodal"
+   ],
+   "engines": [
+    "sglang"
+   ],
+   "hardware_scope": [
+    "A3 / 910C / ascend910_9391（Ascend910_9362，单卡）"
+   ],
+   "gain": [
+    {
+     "metric": "精度",
+     "value": "同设备 1024×1024 与上游 SDPA（commit 24736433542d690cd2e3a31de2b14b890324bc89）对比 SSIM 0.9020、PSNR 20.89 dB；最终回归产出与融合输出逐字节相同的 PNG；29 个 CPU 测试通过；20 个 NPU 测试零跳过（含 12 个真融合 kernel 对比，覆盖 FP16/BF16、无 Q/K 归一化与 RMSNorm、joint/final/dual attention，forwarding",
+     "source": "https://github.com/sgl-project/sglang/pull/57320",
+     "evidence": "A"
+    },
+    {
+     "metric": "延迟",
+     "value": "1024×1024、28 步、CFG 7、seed 42，最终 warm 中位 5.679 s；三次计时 5.676 s / 5.679 s / 5.680 s；配对对照 5.683 s（融合）vs 6.118 s（同 NPU 上游 SDPA），延迟降 7.11%",
+     "source": "https://github.com/sgl-project/sglang/pull/57320",
+     "evidence": "A"
+    },
+    {
+     "metric": "KV Cache",
+     "value": "不适用",
+     "source": "https://github.com/sgl-project/sglang/pull/57320",
+     "evidence": "A"
+    },
+    {
+     "metric": "单并发指标",
+     "value": "单请求计时（每次一条请求，1 次 warmup 后连测三次）",
+     "source": "https://github.com/sgl-project/sglang/pull/57320",
+     "evidence": "A"
+    },
+    {
+     "metric": "TTFT",
+     "value": "不适用（扩散出图）",
+     "source": "https://github.com/sgl-project/sglang/pull/57320",
+     "evidence": "A"
+    },
+    {
+     "metric": "TPOT",
+     "value": "不适用",
+     "source": "https://github.com/sgl-project/sglang/pull/57320",
+     "evidence": "A"
+    },
+    {
+     "metric": "量化",
+     "value": "无量化",
+     "source": "https://github.com/sgl-project/sglang/pull/57320",
+     "evidence": "A"
+    },
+    {
+     "metric": "结论",
+     "value": "CANN msprof 记录真权重 512×512 四步请求 192 次融合 attention 调用（= 24 blocks × 4 steps × 2 CFG 分支）；轻量 TorchNPU trace 显示这些调用之间有 NPU 文本编码与 VAE 解码，无 MEMCPY_ASYNC device task",
+     "source": "https://github.com/sgl-project/sglang/pull/57320",
+     "evidence": "A"
+    }
+   ],
+   "pitfalls": [
+    {
+     "hit": "全栈 profiling 在该环境直接把 worker 弄崩",
+     "fix": "根因：全量 stack 与 shape 记录在 SGLang 多模态生成 worker 上触发崩溃　修法：关闭 stack 与 shape 记录后再导出全阶段 trace（原文明确记录此规避方式）"
+    },
+    {
+     "hit": "一次真 SD3 Medium 运行在 NPU 去噪中途被杀，目录里留下半成品结果",
+     "fix": "根因：结果发布没有进程间互斥与原子替换，被杀时留下不完整输出　修法：发布结果前加进程级文件锁 + 原子目录替换，并支持 SIGTERM/SIGKILL 之后重试；实测并发写者被拒绝、无部分结果发布，重试同一目录完成 512×512 四步图"
+    },
+    {
+     "hit": "FP32 请求或带 mask 的请求走融合算子后数值不对",
+     "fix": "根因：融合算子只兼容 FP16/BF16 的 Q/K/V，FP32 路径与 mask 语义不能套融合　修法：FP32 请求与 mask 保留原 Diffusers 路径；autocast 下归一化改变 Q/K 精度时，对投影后的张量跑 SDPA 再恢复归一化后的 query dtype"
+    }
+   ],
+   "maturity": "experimental",
+   "urls": [
+    "https://github.com/sgl-project/sglang/pull/57320"
+   ],
+   "evidence": "A",
+   "status": "candidate",
+   "tags": [
+    "实战案例",
+    "昇腾"
+   ],
+   "changelog": [
+    {
+     "date": "",
+     "change": "收录自案例库"
+    }
+   ],
+   "updated_at": "2026-11-22",
+   "updated_by": "案例"
+  },
+  {
+   "id": "case/20261212-05",
+   "type": "case",
+   "name": "Qwen4-35B-A3B 在 310P3（双 di…",
+   "one_line": "300I DUO 代际 + Decode ACLGraph）：TPOT 662.84 → 100.17 ms/token，批量吞吐 5.70 → 29.11 tok/s（5.1×）",
+   "why": "Qwen4-35B-A3B 在 310P3（双 die 单卡 TP2）上跑出 Decode ACLGraph：TPOT 662.84 → 100.17 ms/token，批量吞吐 5.70 → 29.11 tok/s（5.1×）",
+   "principle": "起服方式：vllm serve（310P runner + FULL Decode ACLGraph，colocated prefill/decode）　关键参数：TP2；FP16；FULL Decode；Eager；cudagraph_mode FULL Decode；MTP disabled；no prefix cache；512-input / 512-output synthetic request；4 concurrent requests　说明：原文给的是模式矩阵与请求规格（同一条 512-in/512-out 合成请求，Eager 与 FULL 各一批 4 并发），未给逐字 vllm serve 命令行；310P 上须禁用六个外部 Qwen4 算子",
+   "stack": [
+    "ascend"
+   ],
+   "domains": [
+    "parallel"
+   ],
+   "engines": [
+    "vllm-ascend"
+   ],
+   "hardware_scope": [
+    "310P / ascend310p1（Atlas 300I DUO，一颗双 die 卡，TP2）"
+   ],
+   "gain": [
+    {
+     "metric": "精度",
+     "value": "生成 token 一致性：先前的单请求 FULL 对照在 1792 / 2039 / 3072 / 4032 输入 token 上与 Eager 全部 192 个生成 token 完全一致（12 次测量，验证跨 2048-token 边界 replay）；单请求矩阵（Eager / Decode ACLGraph × MTP 关 / 1 draft）在 5 条 prompt、86 个生成 token 上 token ID 全一致（logprob parity 仍 open）；",
+     "source": "https://github.com/vllm-project/vllm-ascend/pull/25587",
+     "evidence": "A"
+    },
+    {
+     "metric": "吞吐",
+     "value": "批量输出吞吐 5.70 tok/s（Eager）→ 29.11 tok/s（FULL Decode），5.1×",
+     "source": "https://github.com/vllm-project/vllm-ascend/pull/25587",
+     "evidence": "A"
+    },
+    {
+     "metric": "延迟",
+     "value": "TTFT 19.44 s（Eager）→ 18.96 s（FULL Decode）；per-request P95 ITL 中位 689.23 ms（Eager）→ 89.33 ms（FULL Decode）；TPOT 662.84 ms/token（Eager）→ 100.17 ms/token（FULL Decode）",
+     "source": "https://github.com/vllm-project/vllm-ascend/pull/25587",
+     "evidence": "A"
+    },
+    {
+     "metric": "并发指标",
+     "value": "4 并发（每模式一批 4 条请求，延迟取每请求中位）",
+     "source": "https://github.com/vllm-project/vllm-ascend/pull/25587",
+     "evidence": "A"
+    },
+    {
+     "metric": "TTFT",
+     "value": "19.44 s → 18.96 s",
+     "source": "https://github.com/vllm-project/vllm-ascend/pull/25587",
+     "evidence": "A"
+    },
+    {
+     "metric": "TPOT",
+     "value": "662.84 ms/token → 100.17 ms/token",
+     "source": "https://github.com/vllm-project/vllm-ascend/pull/25587",
+     "evidence": "A"
+    },
+    {
+     "metric": "量化",
+     "value": "FP16 原权重（310P3 无法原生加载 W8A8）",
+     "source": "https://github.com/vllm-project/vllm-ascend/pull/25587",
+     "evidence": "A"
+    },
+    {
+     "metric": "结论",
+     "value": "profile 跟随优化（commit d3924a0c6，310P 上 MRoPE 轴选择免 strided 写、PLE 行只查 owning shard、page 布局支持时用 flat QSA cache 写）：同设备对 Qwen4-35B-A3B FP16 TP2、3072 输入 / 32 生成、3 次中位，Native FULL 基线 TTFT 13.23 s / TPOT 92.51 ms/token → 带优化 diff TTFT 10.94 s / TPOT ",
+     "source": "https://github.com/vllm-project/vllm-ascend/pull/25587",
+     "evidence": "A"
+    }
+   ],
+   "pitfalls": [
+    {
+     "hit": "重复 634-token prefill trace 中在 QSA layer index 15 出现首个层差异",
+     "fix": "根因：ACLGraph replay 与 PLE（n-gram 历史）读取路径在 310P 上的实现差异　修法：commit d3924a0c6 按 owning shard 查 PLE 行、MRoPE 轴选择免 strided 写、page 布局支持时用 flat QSA cache 写；优化后生成 token ID 与基线全一致（logprob parity 仍 open）"
+    },
+    {
+     "hit": "310P 上六个外部 Qwen4 算子不可用",
+     "fix": "根因：这些算子没有 310P（ascend310p1）的编译产物　修法：在 310P3 FP16 TP2 下禁用这六个外部 Qwen4 算子，104 与 634 token 的 Eager 回归随即可对齐"
+    },
+    {
+     "hit": "整仓格式检查在 Windows 上因 actionlint 环境缺失卡住",
+     "fix": "根因：整仓 format 检查依赖 actionlint 的 Linux 环境准备　修法：本地先跑 Ruff、拼写检查、仓库 Python 检查与 diff 空白检查；整仓 format 检查留给 CI"
+    }
+   ],
+   "maturity": "experimental",
+   "urls": [
+    "https://github.com/vllm-project/vllm-ascend/pull/25587"
+   ],
+   "evidence": "A",
+   "status": "candidate",
+   "tags": [
+    "实战案例",
+    "昇腾"
+   ],
+   "changelog": [
+    {
+     "date": "",
+     "change": "收录自案例库"
+    }
+   ],
+   "updated_at": "2026-11-22",
+   "updated_by": "案例"
+  },
+  {
+   "id": "case/20261212-06",
+   "type": "case",
+   "name": "Atlas 300I A2 上 Qwen4-35B-…",
+   "one_line": "小模型与中型 MoE（35B A3B W4A8，300I A2 代际 + 主机内存踩坑）：EngineCore 在 aclrtMallocHostWithCfg 207001 处退出，KV 占用仅 4.2% 就崩，根因是 pinned ho",
+   "why": "Atlas 300I A2 上 Qwen4-35B-A3B W4A8 推理：EngineCore 在 aclrtMallocHostWithCfg 207001 处退出，KV 占用仅 4.2% 就崩，根因是 pinned host 内存而非 KV",
+   "principle": "起服方式：vllm serve（300I A2 单卡 TP=1，MTP + prefix caching + Engram CPU offload）　关键参数：--max-model-len 262144；--max-num-seqs 5；--max-num-batched-tokens 4096；MTP with 3 speculative tokens；prefix caching；CPU Engram offload；tensor_parallel_size=1；data_parallel_size=1　说明：原文以配置描述给出（未给逐字命令行）；复现分两类负载：①单条 text-only retrieval turn；②五会话并发，每会话首轮约 29.5K tokens 合成材料 + 常规 system/tool prompt；另有一组长 prefill 测试（五请求各 250K 输入 token、12K 输出上限）",
+   "stack": [
+    "ascend"
+   ],
+   "domains": [
+    "parallel"
+   ],
+   "engines": [
+    "vllm-ascend"
+   ],
+   "hardware_scope": [
+    "A2 / 910B / ascend910b1（Atlas 300I A2，64 GiB/卡）"
+   ],
+   "gain": [
+    {
+     "metric": "显存/内存",
+     "value": "失败时 KV 池占用仅 4.2%（单请求场景）；对照长 prefill 测试在把 EngineCore 的 locked-memory 上限提到 256 MiB 与 1 GiB 时同一错误仍复现；同 128 MiB 候选 + 长 prefill 负载下，一次 host 内存压缩把 Normal 区 2 MiB/4 MiB 空闲块从 1/0 变成 24/11，而 host MemAvailable 只变约 2.1 MiB；重跑一路到 97.5% KV 占用、4 请求 runni",
+     "source": "https://github.com/vllm-project/vllm-ascend/issues/25570",
+     "evidence": "A"
+    },
+    {
+     "metric": "KV Cache",
+     "value": "失败时 KV 池占用 4.2%；重跑可达 97.5% KV 占用、4 请求 running",
+     "source": "https://github.com/vllm-project/vllm-ascend/issues/25570",
+     "evidence": "A"
+    },
+    {
+     "metric": "并发指标",
+     "value": "五会话并发复现（一秒内退出，失败快照 1 running + 4 waiting，无首轮完成）",
+     "source": "https://github.com/vllm-project/vllm-ascend/issues/25570",
+     "evidence": "A"
+    },
+    {
+     "metric": "量化",
+     "value": "W4A8",
+     "source": "https://github.com/vllm-project/vllm-ascend/issues/25570",
+     "evidence": "A"
+    },
+    {
+     "metric": "结论",
+     "value": "证据原文：HostMemAlloc: Call driver api halMemAlloc failed, drvRetCode=6, size=32(bytes)；devmm_virt_set_alloced_mem_struct: Can not alloc ptr. (... alloc_size=2097152 ...)；torch.OutOfMemoryError: allocate_host_memory_slowpath: ../torch_npu/csrc/",
+     "source": "https://github.com/vllm-project/vllm-ascend/issues/25570",
+     "evidence": "A"
+    }
+   ],
+   "pitfalls": [
+    {
+     "hit": "NPU function error: aclrtMallocHostWithCfg, error code is 207001（伴随 torch.OutOfMemoryError: allocate_host_memory_slowpath: ../torch_npu/csrc/core/npu/CachingHostAllocator.cpp:252）",
+     "fix": "根因：Host 侧 pinned 内存分配走到 slowpath 失败：driver 侧 base heap 的 2,097,152-byte 物理分配被拒（drvRetCode=6），一次只要 32 bytes 的 HostMemAlloc 请求就触发　修法：作者原文未给最终修复；已排除的干扰项是——把 locked-memory 上限提到 256 MiB / 1 GiB 无效，host 内存压缩也无效（MemAvailable 只变约 2.1 MiB）。可动的方向是降 host 侧 pinned 内存压力（降 max_model_len / max_num_seqs、关 CPU Engram offload 或把 offload 目标改到非 pinn"
+    },
+    {
+     "hit": "五会话并发首轮全部无返回（1 running + 4 waiting 快照）",
+     "fix": "根因：五会话首轮各约 29.5K tokens 合成材料，_prepare_inputs_impl 阶段同时申请 host metadata 缓冲，pinned 内存耗尽　修法：作者原文未给最终修复；先按单请求路径定位（单请求就能在 4.2% KV 占用时崩，说明与 KV 容量无关）"
+    },
+    {
+     "hit": "长 prefill 测试里同样的 207001 在 RoPE position buffer 增长处复现",
+     "fix": "根因：position buffer 随输入长度增长，host 侧 pinned 申请叠加上限　修法：作者原文未给最终修复；把 max_model_len 与输入长度一起调小可作为验证手段"
+    }
+   ],
+   "maturity": "experimental",
+   "urls": [
+    "https://github.com/vllm-project/vllm-ascend/issues/25570"
+   ],
+   "evidence": "A",
+   "status": "candidate",
+   "tags": [
+    "实战案例",
+    "昇腾"
+   ],
+   "changelog": [
+    {
+     "date": "",
+     "change": "收录自案例库"
+    }
+   ],
+   "updated_at": "2026-11-22",
+   "updated_by": "案例"
+  },
+  {
+   "id": "case/20261212-07",
+   "type": "case",
+   "name": "LoRA shrink 算子（bgmv_shrink…",
+   "one_line": "A3 算子级重写）：18/18 零回归，几何均值 15.30×（A3）/ 15.02×（A2），最高 80.00×",
+   "why": "LoRA shrink 算子（bgmv_shrink/sgmv_shrink）在 A2/A3 上改写成 hybrid 2D-AIV + grouped Cube kernel：18/18 零回归，几何均值 15.30×（A3）/ 15.02×（A2），最高 80.00×",
+   "principle": "起服方式：AscendC 自研算子（csrc/kernels/lora_shrink_common.h 与 csrc/kernels/lora_shrink_cube.cpp，通过 torch_binding.cpp 的 OpCommand 分发）　关键参数：LoRAShrinkAIV（rankTile∈{2,4,8}, BUFFER_NUM=2, K_TILE=2048, UB ≤98 KiB）；LoRAShrinkCube（AI_CORE-only, 固定池 A1 256 KiB / B1 128 KiB / L0A / L0B / L0C 各 64 KiB, kTile∈[512,2048], nTile∈{16,32,64}）；ReduceSum2048（免 hazard）；VLLM_ENABLE_LORA_DIRECT_KERNELS（310P 需注册 meta）；g++ -std=c++17 -Wall -Wextra；pytest -v test_bgmv_shrink.py　说明：原文给的是算子级构建与测试命令（ascendc_library 跨 SOC 编译 + torch_binding 直连 libvl",
+   "stack": [
+    "ascend"
+   ],
+   "domains": [
+    "parallel"
+   ],
+   "engines": [
+    "vllm-ascend"
+   ],
+   "hardware_scope": [
+    "A2 / 910B / ascend910b3（Ascend910B3，40 AIV / 20 AIC）与 A3 / 910C / ascend910_9391"
+   ],
+   "gain": [
+    {
+     "metric": "精度",
+     "value": "正确性：pytest -v test_bgmv_shrink.py 33/33 PASS（容差 atol=1e-3（H<4096）/2e-3（H=4096）/5e-3（bf16 H>4096），rtol=1e-3），覆盖 13 种 bgmv_shrink 形状、5 sentinel 与 4D 权重（[L,1,R,H]，scale∈{0.0,0.5,1.0}）、空 batch B=0、11 个 sgmv_shrink 边界（含 odd R=9、0/负数/-1/部分/溢出 seg",
+     "source": "https://github.com/vllm-project/vllm-ascend/pull/25713",
+     "evidence": "A"
+    },
+    {
+     "metric": "吞吐",
+     "value": "冷 L2 msprof（256 MiB 只读 L2 flush 后 3 次中位，baseline main@4d8e5a5e）A3 18/18 零回归、几何均值 15.30×（区间 2.28×–80.00×）；A2 18/18 零回归、几何均值 15.02×（2.35×–76.62×）",
+     "source": "https://github.com/vllm-project/vllm-ascend/pull/25713",
+     "evidence": "A"
+    },
+    {
+     "metric": "延迟",
+     "value": "A3 单算子（us，base→PR）：bgmv bf16 T=1 H=4096 R=16 L=4 contig 13.92→6.10（2.28×）；T=1 H=8192 R=64 64.34→6.18（10.41×）；T=1 H=14336 R=64 135.96→7.80（17.43×）；T=8 H=4096 R=32 interleaved 24.32→8.06（3.02×）；T=32 H=4096 R=64 45.70→11.76（3.89×，CUBE）；T=64 H=",
+     "source": "https://github.com/vllm-project/vllm-ascend/pull/25713",
+     "evidence": "A"
+    },
+    {
+     "metric": "显存/内存",
+     "value": "LoRAShrinkCube 固定池：A1 256 KiB / B1 128 KiB / L0A / L0B / L0C 各 64 KiB，零 workspace；LoRAShrinkAIV UB ≤98 KiB",
+     "source": "https://github.com/vllm-project/vllm-ascend/pull/25713",
+     "evidence": "A"
+    },
+    {
+     "metric": "KV Cache",
+     "value": "不适用",
+     "source": "https://github.com/vllm-project/vllm-ascend/pull/25713",
+     "evidence": "A"
+    },
+    {
+     "metric": "单并发指标",
+     "value": "不适用（算子级）",
+     "source": "https://github.com/vllm-project/vllm-ascend/pull/25713",
+     "evidence": "A"
+    },
+    {
+     "metric": "并发指标",
+     "value": "不适用（算子级）",
+     "source": "https://github.com/vllm-project/vllm-ascend/pull/25713",
+     "evidence": "A"
+    },
+    {
+     "metric": "量化",
+     "value": "不适用（LoRA 收缩算子）",
+     "source": "https://github.com/vllm-project/vllm-ascend/pull/25713",
+     "evidence": "A"
+    },
+    {
+     "metric": "结论",
+     "value": "910C 直测复核（真实 ascendc_library libvllm_ascend_kernels.so + torch_binding.cpp OpCommand 分发）：bgmv (2048,14336,r64) = 75.20 us、sgmv (2048,14336,r64) = 74.78 us，纯 AI_CORE Block Num = 20、Mix Block Num = 0；各算子的 mac/vec% 与 mte2% 也逐行给出",
+     "source": "https://github.com/vllm-project/vllm-ascend/pull/25713",
+     "evidence": "A"
+    }
+   ],
+   "pitfalls": [
+    {
+     "hit": "Host 侧 TORCH_CHECK(\"num_tokens_per_core != 0\", ...) 恒真",
+     "fix": "根因：误把非空字符串字面量当条件传入 TORCH_CHECK，等于没校验　修法：改成真实布尔条件（num_tokens_per_core != 0）再判断"
+    },
+    {
+     "hit": "device_id 硬编码为 0",
+     "fix": "根因：算子没有用 c10_npu::NPUGuard / current_device() 拿当前设备，多卡或非 0 号卡上会落到错误设备　修法：用 c10_npu::NPUGuard 与 current_device() 取当前 device"
+    },
+    {
+     "hit": "缺 contiguity / dtype / device / 内维校验",
+     "fix": "根因：调用侧不保证输入连续与 dtype 一致，算子内部没有兜底　修法：补齐 contiguity、dtype、device 与内维（hidden/rank）一致性校验"
+    },
+    {
+     "hit": "310P 缺 VLLM_ENABLE_LORA_DIRECT_KERNELS 的 meta 注册",
+     "fix": "根因：310P 的 ascend310p3 编译目标排除了 lora_shrink_cube.cpp，但 meta 注册没同步　修法：为 310P 补 VLLM_ENABLE_LORA_DIRECT_KERNELS 的 meta 注册"
+    }
+   ],
+   "maturity": "experimental",
+   "urls": [
+    "https://github.com/vllm-project/vllm-ascend/pull/25713"
+   ],
+   "evidence": "A",
+   "status": "candidate",
+   "tags": [
+    "实战案例",
+    "昇腾"
+   ],
+   "changelog": [
+    {
+     "date": "",
+     "change": "收录自案例库"
+    }
+   ],
+   "updated_at": "2026-11-22",
+   "updated_by": "案例"
+  },
+  {
+   "id": "case/20261212-08",
+   "type": "case",
+   "name": "Qwen4-35B-A3B 在 A5 上把 Hype…",
+   "one_line": "950PR 代际 + HyperConnection 分解）：Decode step 272.92→249.00 ms，bench serve 吞吐 +9.87%~+12.35%，C-Eval 83→84",
+   "why": "Qwen4-35B-A3B 在 A5 上把 HyperConnection 拆成 full-28-AIC MatMulV3 + 4 个融合 1D-DMA Triton kernel：Decode step 272.92→249.00 ms，bench serve 吞吐 +9.87%~+12.35%，C-Eval 83→84",
+   "principle": "起服方式：vllm serve（A5 走分解路径；编译配置 FULL_DECODE_ONLY / FULL_AND_PIECEWISE 均兼容）　关键参数：HardwareCapability.QWEN4EXP_HC_DECOMPOSED_TEXTGR；BLOCK=512 for M <= 16；min(H, 2048) for M > 16；FULL_DECODE_ONLY；FULL_AND_PIECEWISE；vllm bench serve 1k / 1k；2048/64；c=1 / c=2 / c=4 / c=8；evalscope C-Eval 100　说明：原文未给逐字 serve 命令行，给的是门控、编译模式与 bench/评测口径；适用约束：ndim == 2、dtype ∈ (bfloat16, float16)、hc_count 为 2 的幂、512 <= hidden_size <= 4096（2 的幂）、0 < lowrank <= 1024（2 的幂），且 HAS_TRITON 为真、VLLM_BATCH_INVARIANT 关闭",
+   "stack": [
+    "ascend"
+   ],
+   "domains": [
+    "parallel"
+   ],
+   "engines": [
+    "vllm-ascend"
+   ],
+   "hardware_scope": [
+    "A5 / 950PR / ascend950pr_9599（Atlas A5，28 AIC / 56 AIV，128 GiB）"
+   ],
+   "gain": [
+    {
+     "metric": "精度",
+     "value": "Atlas A5 nightly test_qwen4_exp_hc_a5_decomposed.py 16/16 通过（0 skipped，M ∈ {1,8,32,256,1024} × use_combine ∈ {True,False}）：combine_final 残差输出 torch.equal bit-exact（0 diff）；分解后 mix 与 combine_and_mix 输出在 atol=0.02, rtol=0.02 内同时对齐 FP32 PyTorc",
+     "source": "https://github.com/vllm-project/vllm-ascend/pull/25734",
+     "evidence": "A"
+    },
+    {
+     "metric": "吞吐",
+     "value": "vllm bench serve 1k/1k 相对基线的输出吞吐：c=1 +9.87%、c=2 +9.94%、c=4 +7.99%、c=8 +6.22%；2048/64 prefill sweetspot 输出 +12.35%（10/10 E2E case 改善）",
+     "source": "https://github.com/vllm-project/vllm-ascend/pull/25734",
+     "evidence": "A"
+    },
+    {
+     "metric": "延迟",
+     "value": "Decode c=1 step 时间 272.92 ms → 249.00 ms（−8.77%）；Prefill HyperConnection 总时长 2.73×（−16.78 ms/step）；2048/64 sweetspot 的 TTFT −18.1%",
+     "source": "https://github.com/vllm-project/vllm-ascend/pull/25734",
+     "evidence": "A"
+    },
+    {
+     "metric": "起服/加载",
+     "value": "JIT 编译次数：Black-box 扫 M ∈ {1,3,8,16,33,128,512,982}，startup = 1（_grouped_gemma_rmsnorm_ubgamma_kernel、_hc_combine_final_norm_ubgamma_kernel、_hc_silu_and_inj_1d_kernel），startup = 2（_hc_gate_mix_1d_kernel，BLOCK=512 / 2048），serving_recompiles =",
+     "source": "https://github.com/vllm-project/vllm-ascend/pull/25734",
+     "evidence": "A"
+    },
+    {
+     "metric": "单并发指标",
+     "value": "c=1 吞吐 +9.87%",
+     "source": "https://github.com/vllm-project/vllm-ascend/pull/25734",
+     "evidence": "A"
+    },
+    {
+     "metric": "并发指标",
+     "value": "c=1 / c=2 / c=4 / c=8",
+     "source": "https://github.com/vllm-project/vllm-ascend/pull/25734",
+     "evidence": "A"
+    },
+    {
+     "metric": "TTFT",
+     "value": "2048/64 sweetspot TTFT −18.1%",
+     "source": "https://github.com/vllm-project/vllm-ascend/pull/25734",
+     "evidence": "A"
+    },
+    {
+     "metric": "量化",
+     "value": "无量化，BF16",
+     "source": "https://github.com/vllm-project/vllm-ascend/pull/25734",
+     "evidence": "A"
+    },
+    {
+     "metric": "结论",
+     "value": "CPU UT：pytest tests/ut/ops/test_hc_a5_decomposed.py tests/ut/device/test_hardware_profile.py 全部通过（dispatch 守卫、VLLM_BATCH_INVARIANT 回退、cann_ops_transformer 缺失时 _textgr_gamma 初始化、非连续输入的连续 fake_impl 形状）",
+     "source": "https://github.com/vllm-project/vllm-ascend/pull/25734",
+     "evidence": "A"
+    }
+   ],
+   "pitfalls": [
+    {
+     "hit": "A5 上 CANN text_gated_residual + 独立 combine_final 浪费 AI Core，并在每个 combine_and_mix 边界多一次全宽 [M, C*H] 的 HBM 往返",
+     "fix": "根因：原生算子未按 A5 的 28 AIC 拆分，且融合边界没有下沉到 kernel 内部　修法：改成两次 full-28-AIC 的 ND MatMulV3（F.linear 投影）+ 4 个 1D-DMA Triton 胶水 kernel；AIV 核把 FP32 norm affine 常驻 UB 寄存器，combine_final 直接融进 UB-resident-gamma 的 grouped Gemma RMSNorm，gate 混合用 strict left-to-right FP"
+    },
+    {
+     "hit": "非 A5 设备与不支持的 shape 走错路径",
+     "fix": "根因：分解路径有严格前置条件（ndim==2、dtype、2 的幂、hidden_size 与 lowrank 区间）　修法：由 HardwareCapability.QWEN4EXP_HC_DECOMPOSED_TEXTGR 门控（只在 AscendDeviceType.A5 开启），A2/A3 保持原路径不变；不满足约束的 shape 回退原实现"
+    },
+    {
+     "hit": "VLLM_BATCH_INVARIANT 开启时分解路径与 batch-invariant 语义冲突",
+     "fix": "根因：分解路径改变了数值路径　修法：VLLM_BATCH_INVARIANT 打开时回退原路径（CPU UT 专门覆盖该守卫）"
+    }
+   ],
+   "maturity": "experimental",
+   "urls": [
+    "https://github.com/vllm-project/vllm-ascend/pull/25734"
+   ],
+   "evidence": "A",
+   "status": "candidate",
+   "tags": [
+    "实战案例",
+    "昇腾"
+   ],
+   "changelog": [
+    {
+     "date": "",
+     "change": "收录自案例库"
+    }
+   ],
+   "updated_at": "2026-11-22",
+   "updated_by": "案例"
+  },
+  {
+   "id": "case/20261212-09",
+   "type": "case",
+   "name": "rms_norm_cast 融合双缓冲重写",
+   "one_line": "A3）：T≥512 时原本比未融合 torch_npu.npu_rms_norm+y.float() 慢 17%~41%，融合后 bf16 (1024,4096) 34.92→15.98 us（2.36×），带宽最高 2,599 GB/s",
+   "why": "rms_norm_cast 融合双缓冲重写：T≥512 时原本比未融合 torch_npu.npu_rms_norm+y.float() 慢 17%~41%，融合后 bf16 (1024,4096) 34.92→15.98 us（2.36×），带宽最高 2,599 GB/s",
+   "principle": "起服方式：AscendC 自研算子（csrc/moe/rms_norm_cast/，KernelRmsNormCastDoubleBuf + KernelRmsNormCastCompact）　关键参数：KernelRmsNormCastDoubleBuf（tiling keys 2 / 4 / 5, TQue<VECIN/VECOUT, 2>, rows_per_tile <= 8, CHUNKED_WORK key 5 用 16 KiB work_buf 撑 H=8192）；KernelRmsNormCastCompact（tiling keys 1 / 3, 解码单行免 TQue 开销, UB 上限 12 B/col + 1024 B, 192 KiB UB 撑到 H=16288）；ReduceSumFast（多阶段 BlockReduceSum）；32B 对齐连续 DataCopy 快速路径；均衡分核 + 64-bit GM offset　说明：原文给的是算子级改动与 tiling 设计，未给服务级启动命令；性能对照为融合前（未融合 torch_npu 组合）vs 融合后",
+   "stack": [
+    "ascend"
+   ],
+   "domains": [
+    "parallel"
+   ],
+   "engines": [
+    "vllm-ascend"
+   ],
+   "hardware_scope": [
+    "A2 / 910B / ascend910b1（Ascend910B3）与 A3 / 910C / ascend910_9391（Ascend910_9362）"
+   ],
+   "gain": [
+    {
+     "metric": "吞吐",
+     "value": "带宽：bf16 (512,7168) 1,066 GB/s（104%）、bf16 (1024,7168) 2,316 GB/s（168%，vec 84.5%）、bf16 (4096,7168) 2,370 GB/s（205%，vec 83.0%）、fp16 (1024,7168) 2,599 GB/s（176%）、bf16 (1024,4096) 2,100 GB/s（156%）、bf16 (1024,5120) 1,939 GB/s（170%）、bf16 (128,7170",
+     "source": "https://github.com/vllm-project/vllm-ascend/pull/25700",
+     "evidence": "A"
+    },
+    {
+     "metric": "延迟",
+     "value": "融合后单算子耗时（unfused → fused）：bf16 (1024,7168) 42.98→25.36 us（2.07×）；bf16 (4096,7168) 144.00→99.10 us（2.04×）；fp16 (1024,7168) 43.60→22.60 us（2.15×）；bf16 (1024,4096) 34.92→15.98 us（2.36×）；bf16 (1024,5120) 38.62→21.64 us（2.01×）；bf16 (128,7170) 13",
+     "source": "https://github.com/vllm-project/vllm-ascend/pull/25700",
+     "evidence": "A"
+    },
+    {
+     "metric": "显存/内存",
+     "value": "UB 占用上限：Compact 路径 12 B/col + 1024 B（192 KiB UB 下可撑到 H=16288）；DoubleBuf 路径用 16 KiB work_buf 撑 H=8192",
+     "source": "https://github.com/vllm-project/vllm-ascend/pull/25700",
+     "evidence": "A"
+    },
+    {
+     "metric": "KV Cache",
+     "value": "不适用",
+     "source": "https://github.com/vllm-project/vllm-ascend/pull/25700",
+     "evidence": "A"
+    },
+    {
+     "metric": "单并发指标",
+     "value": "不适用（算子级）",
+     "source": "https://github.com/vllm-project/vllm-ascend/pull/25700",
+     "evidence": "A"
+    },
+    {
+     "metric": "并发指标",
+     "value": "不适用（算子级）",
+     "source": "https://github.com/vllm-project/vllm-ascend/pull/25700",
+     "evidence": "A"
+    },
+    {
+     "metric": "量化",
+     "value": "不适用（RMSNorm + cast）",
+     "source": "https://github.com/vllm-project/vllm-ascend/pull/25700",
+     "evidence": "A"
+    },
+    {
+     "metric": "结论",
+     "value": "融合前的瓶颈画像：各 pipe 串行执行，vec 59.7% + mte2 18.5% + mte3 16.9% ≈ 95%–102%；T≥512 时反而比未融合的 torch_npu.npu_rms_norm(x,gamma,eps)+y.float() 慢 17%–41%（A2 bf16 (4096,7168) 202.62 vs 144.00 us；A3 bf16 (1024,7168) 56.00 vs 43.40 us）",
+     "source": "https://github.com/vllm-project/vllm-ascend/pull/25700",
+     "evidence": "A"
+    }
+   ],
+   "pitfalls": [
+    {
+     "hit": "融合后的 rms_norm_cast 在 T≥512 时比未融合的 torch_npu 组合还慢 17%–41%",
+     "fix": "根因：原 kernel 各 pipe 串行（vec 59.7% + mte2 18.5% + mte3 16.9% ≈ 95%–102%），没有双缓冲，HBM 与 UB 之间反复等待　修法：改成 KernelRmsNormCastDoubleBuf（TQue<VECIN/VECOUT, 2>、rows_per_tile≤8、tiling key 5 的 CHUNKED_WORK 用 16 KiB work_buf 撑 H=8192）+ KernelRmsNormCastCompact（解码单行免 TQue 开销）+ ReduceSumFast 多阶段 BlockReduceSum +"
+    },
+    {
+     "hit": "大 hidden_size（如 H=8192）在 192 KiB UB 下放不下中间结果",
+     "fix": "根因：单次 work_buf 不足以容纳全行　修法：用 tiling key 5 的 CHUNKED_WORK（16 KiB work_buf）分块处理，撑到 H=8192；Compact 路径用 12 B/col + 1024 B 的上限公式，192 KiB UB 下可撑到 H=16288"
+    },
+    {
+     "hit": "算子未在 ascend910b / ascend910_93 两个 target 注册",
+     "fix": "根因：注册清单遗漏　修法：注册 target 明确为 ascend910b 与 ascend910_93"
+    }
+   ],
+   "maturity": "experimental",
+   "urls": [
+    "https://github.com/vllm-project/vllm-ascend/pull/25700"
+   ],
+   "evidence": "A",
+   "status": "candidate",
+   "tags": [
+    "实战案例",
+    "昇腾"
+   ],
+   "changelog": [
+    {
+     "date": "",
+     "change": "收录自案例库"
+    }
+   ],
+   "updated_at": "2026-11-22",
+   "updated_by": "案例"
+  },
+  {
+   "id": "case/20261212-10",
+   "type": "case",
+   "name": "Qwen3.8-27B W8A8 + Qwen3.8…",
+   "one_line": "中型 MoE（27B W8A8 + DFlash2 投机解码，A3 精度踩坑）：五类输出异常（工具调用 JSON 截断、乱码、语法泄漏、虚假拒答），接受长度 2–3 时突然增大也会触发",
+   "why": "Qwen3.8-27B W8A8 + Qwen3.8-27B-DFlash2 草稿在 A3 上投机解码开/关 greedy 不等价：五类输出异常（工具调用 JSON 截断、乱码、语法泄漏、虚假拒答），接受长度 2–3 时突然增大也会触发",
+   "principle": "起服方式：vllm serve（A3，DFlash2 投机解码，FULL_DECODE_ONLY）　关键参数：VLLM_ENGINE_READY_TIMEOUT_S=3600；HCCL_IF_IP=$local_ip；GLOO_SOCKET_IFNAME / TP_SOCKET_IFNAME / HCCL_SOCKET_IFNAME=$nic_name；OMP_PROC_BIND=false；OMP_NUM_THREADS=1；HCCL_BUFFSIZE=200；PYTORCH_NPU_ALLOC_CONF=expandable_segments:True；HCCL_INTRA_PCIE_ENABLE=1；HCCL_INTRA_ROCE_ENABLE=0；HCCL_CONNECT_TIMEOUT=7200；HCCL_EXEC_TIMEOUT=0；HCCL_OP_EXPANSION_MODE=\"AIV\"；HCCL_RDMA_PCIE_DIRECT_POST_NOSTRICT=TRUE；LOCAL_W　说明：原文给出完整 env 与 serve 命令行；TP=1、8 卡通过 LOCAL_WORLD_SIZE 与 HCCL_IF_",
+   "stack": [
+    "ascend"
+   ],
+   "domains": [
+    "parallel"
+   ],
+   "engines": [
+    "vllm-ascend"
+   ],
+   "hardware_scope": [
+    "A3 / 910C / ascend910_9391（原文自相矛盾写「910B，Ascend910，64GB×16 die」——按代号与 16 die 应判 A"
+   ],
+   "gain": [
+    {
+     "metric": "量化",
+     "value": "W8A8（--quantization ascend）",
+     "source": "https://github.com/vllm-project/vllm-ascend/issues/25710",
+     "evidence": "A"
+    },
+    {
+     "metric": "结论",
+     "value": "关键观察：日志中接受长度都是 8（设置 num_speculative_tokens: 7），其他时候 3–5；接受长度在 2–3 时突然增大也会出 toolcalls 问题",
+     "source": "https://github.com/vllm-project/vllm-ascend/issues/25710",
+     "evidence": "A"
+    }
+   ],
+   "pitfalls": [
+    {
+     "hit": "开启 DFlash2 投机解码后，输出与关闭投机解码的 greedy 结果不一致",
+     "fix": "根因：原文未定位到根因，只给出两条可复现的关联条件：接受长度在 2–3 时突然增大，以及 dflash2 比 dflash 更容易触发　修法：原文未给修复；可行规避是关掉 dflash2（用 dflash 或关闭投机解码），或把 cudagraph_capture_sizes 与实际并发对齐后复测"
+    },
+    {
+     "hit": "在 vllm-ascend 0.30.0 / 0.32rc1 上用 dflash2 直接起不来",
+     "fix": "根因：这两个版本尚未合入 dflash2 支持　修法：改用 0.34rc1；但问题在 0.34rc1 上仍然存在（原文明确说明）"
+    },
+    {
+     "hit": "被硬件描述里的矛盾带偏（原文写 910B 但 16 die）",
+     "fix": "根因：原文硬件段自相矛盾　修法：按代号与 die 数判定为 A3 / ascend910_9391，并把可信度降档"
+    }
+   ],
+   "maturity": "experimental",
+   "urls": [
+    "https://github.com/vllm-project/vllm-ascend/issues/25710"
+   ],
+   "evidence": "A",
+   "status": "candidate",
+   "tags": [
+    "实战案例",
+    "昇腾"
+   ],
+   "changelog": [
+    {
+     "date": "",
+     "change": "收录自案例库"
+    }
+   ],
+   "updated_at": "2026-11-22",
+   "updated_by": "案例"
+  },
+  {
    "id": "engine/vllm",
    "name": "vLLM",
    "alias": [
@@ -21757,6 +22727,66 @@
    "to": "engine/vllm-ascend",
    "type": "runs_on",
    "note": "Qwen2.5-0.5B 在 910B3 上接 Mo… 在 vLLM-Ascend 上实跑"
+  },
+  {
+   "from": "case/20261212-01",
+   "to": "engine/sglang",
+   "type": "runs_on",
+   "note": "Falcon-H1（0.5B / 1.5B / 34… 在 SGLang 上实跑"
+  },
+  {
+   "from": "case/20261212-02",
+   "to": "engine/sglang",
+   "type": "runs_on",
+   "note": "thinkingmachines/Inkling 9… 在 SGLang 上实跑"
+  },
+  {
+   "from": "case/20261212-03",
+   "to": "engine/sglang",
+   "type": "runs_on",
+   "note": "DeepSeek-V4-Flash-Vision-E… 在 SGLang 上实跑"
+  },
+  {
+   "from": "case/20261212-04",
+   "to": "engine/sglang",
+   "type": "runs_on",
+   "note": "SD3 Medium 的 MMDiT 注意力在 As… 在 SGLang 上实跑"
+  },
+  {
+   "from": "case/20261212-05",
+   "to": "engine/vllm-ascend",
+   "type": "runs_on",
+   "note": "Qwen4-35B-A3B 在 310P3（双 di… 在 vLLM-Ascend 上实跑"
+  },
+  {
+   "from": "case/20261212-06",
+   "to": "engine/vllm-ascend",
+   "type": "runs_on",
+   "note": "Atlas 300I A2 上 Qwen4-35B-… 在 vLLM-Ascend 上实跑"
+  },
+  {
+   "from": "case/20261212-07",
+   "to": "engine/vllm-ascend",
+   "type": "runs_on",
+   "note": "LoRA shrink 算子（bgmv_shrink… 在 vLLM-Ascend 上实跑"
+  },
+  {
+   "from": "case/20261212-08",
+   "to": "engine/vllm-ascend",
+   "type": "runs_on",
+   "note": "Qwen4-35B-A3B 在 A5 上把 Hype… 在 vLLM-Ascend 上实跑"
+  },
+  {
+   "from": "case/20261212-09",
+   "to": "engine/vllm-ascend",
+   "type": "runs_on",
+   "note": "rms_norm_cast 融合双缓冲重写 在 vLLM-Ascend 上实跑"
+  },
+  {
+   "from": "case/20261212-10",
+   "to": "engine/vllm-ascend",
+   "type": "runs_on",
+   "note": "Qwen3.8-27B W8A8 + Qwen3.8… 在 vLLM-Ascend 上实跑"
   },
   {
    "from": "engine/vllm",
