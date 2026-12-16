@@ -1,5 +1,5 @@
 {
-  "date": "2026-12-16",
+  "date": "2026-12-17",
   "items": [
     {
       "line": "nvidia",
@@ -3782,6 +3782,528 @@
       "status": "实验性"
     },
     {
+      "line": "nvidia",
+      "family": "other",
+      "name": "SGLang · Step-5 Preview 多层 MTP 投机解码（MTP 层当多层 EAGLE 跑）",
+      "mechanism": "把 stepfun-ai/Step-5-Preview 的 3 个 MTP 层（layers 92-94）当 multi-layer EAGLE 草稿器：每深度独立 enorm/hnorm/eh_proj + 稠密滑窗 decoder 层 + final norm + LM head，embedding 与 target 共享；TARGET_VERIFY 按 W=--speculative-num-draft-tokens 连续排布，线性链、topk=1，W=4 时 indexer region 环宽 ceil((8-1+W)/8)*8=16 cell。",
+      "engine": "SGLang",
+      "versions": "sgl-project/sglang main（PR 56992，merged 2026-12-16T16:45:54Z）；8×B200；模型 stepfun-ai/Step-5-Preview",
+      "config": "--speculative-num-steps 3 --speculative-eagle-topk 1 --speculative-num-draft-tokens 4（只支持 topk=1、1-3 steps、draft tokens=steps+1，其余组合直接报错，并自动开 --enable-multi-layer-eagle）；服务端 --tp 8 --language-model-only --chunked-prefill-size 16384 --max-running-requests 64 + CUDA graph on；sgl-eval temp 1.0 / top_p 0.9",
+      "gain": "AIME26 4 轮 max_tokens 65536：MTP pass@1 95.00% vs 无 MTP 95.83%（SEM≈0.9%），pass@4 与 majority@4 都 96.67%；墙钟 817s vs 1263s、输出 1388 vs 929 tok/s、平均接受长度 2.43。评审修复后（88a2f4c）AIME26 94.17% pass@1（SEM 1.60%）、pass@4 100%、accept 2.42。sglang.benchmark.serving random-ids 1024/1024 与无 MTP 一致（c=1 75.3 vs 75.0 tok/s，c=128 2655 vs 2652 tok/s）；GSM8K 200 例两侧都 96.5%。",
+      "cost": "草稿侧要过 3 个多层 MTP 层，草稿算力高于单层 MTP；cookbook 的 TP4（4×B300）未验证；greedy 长 prompt（8 条最长 31K token）有 4 条在近似平局处发散（发散前 logprob 差 ≤0.15）。",
+      "pitfalls": {
+        "hit": "拿单轮 AIME26 pass@1 的 0.83 个百分点差（95.00 vs 95.83，SEM 0.9%）当成精度退化，直接否掉多层 MTP。",
+        "fix": "同口径比 pass@4 / majority@4 与 accept length，并看 SEM 区间；本例 pass@4 两者同为 96.67%，pass@1 差在噪声内。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/sgl-project/sglang/pull/56992",
+      "status": "已验证"
+    },
+    {
+      "line": "nvidia",
+      "family": "draft",
+      "name": "SGLang · DFlash 窄 draft（target 隐藏宽度 1/2、1/4）服务（NarrowSpec）",
+      "mechanism": "DFlash draft 可用比 target 更窄的隐藏宽度跑：新增 input_adapter / output_adapter（宽度不同则 bias-free Linear，否则 Identity），config 读 target_hidden_size（缺失按 hidden_size），fc 按 target_hidden_size 定尺；draft 的 decode CUDA graph 额外增加一条 target 宽度的 input_embeds buffer。窄 checkpoint 由 SpecForge 导出（#1259：config key target_hidden_size，权重 input_adapter.weight [D,H]、output_adapter.weight [H,D]）。",
+      "engine": "SGLang",
+      "versions": "sgl-project/sglang main（PR 54229，merged 2026-12-16T04:39Z）；SpecForge PR 1259；1×B200",
+      "config": "T=0、CUDA graph + overlap；512 条 SPEED-Bench prompt（1k token，一半低熵一半高熵），max_new 1024；Qwen3-8B（full 4096 / 2048 / 1024）与 GPT-OSS-20B（2880 / 1440 / 720）",
+      "gain": "Qwen3-8B：full 4096 accept 2.83、881 tok/s；2048 → 2.84(+0.5%)、933 tok/s（1.06x）；1024 → 2.78(-1.8%)、933（1.06x）；batch 32：full 2.88 / 12,874，2048 2.89(+0.4%) / 14,017（1.09x），1024 2.84(-1.5%) / 14,410（1.12x）。GPT-OSS-20B：2880 → 3.33、1,062 tok/s；1440 → 3.29(-1.5%)、1,080（1.02x）；720 → 3.21(-3.7%)、1,082（1.02x）；batch 32：2880 3.34 / 15,690，1440 3.29(-1.5%) / 16,947（1.08x），720 3.22(-3.6%) / 16,064（1.02x）。窄 draft 的接受长度落在全宽 ±4% 内。",
+      "cost": "每个宽度都要单独导出带 adapter 的 draft checkpoint；最窄档（GPT-OSS 720 档 -3.7%）接受长度已下滑，宽度不是越窄越好。",
+      "pitfalls": {
+        "hit": "加载与 config 不匹配的窄 draft 报 `ValueError: DFLASH fc.weight shape mismatch. This usually means the draft checkpoint's number of context features (K) does not match this config. Expected fc.weight.shape=(2048, 10240)`。",
+        "fix": "按 SpecForge #1259 导出：config 写 target_hidden_size，同时导出 input_adapter.weight [D,H] 与 output_adapter.weight [H,D]。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/sgl-project/sglang/pull/54229",
+      "status": "已验证"
+    },
+    {
+      "line": "nvidia",
+      "family": "other",
+      "name": "SGLang · KDA ReplaySSM 单 token verify 原地提交（高 batch 回退不再变慢）",
+      "mechanism": "--speculative-adaptive + --enable-linear-replayssm-spec 在高 batch 会退化成 steps=0（每请求只 verify 1 个 token 且必然被接受），此时 KDA ReplaySSM 仍写 ring 再 fold，比同 batch 无投机 decode 慢 7%–16%，等于取消高负载回退的价值。改法：TritonKDAKernel.target_verify(inplace_single_step=True) 原地更新 temporal 且不写 ring；commit_kda_replayssm_after_verify(ssm_committed_in_verify=True) 跳过 fold（仍快照 extra_buffer track slot、走 conv rollback）；唯一判据 kda_replayssm_verify_commits_in_place()（仅 EAGLE-family 的单 token verify 为真，其余 worker 仍走 update_mamba_state_after_mtp_verify）。",
+      "engine": "SGLang",
+      "versions": "sgl-project/sglang main（PR 50966，merged 2026-12-16T06:02Z）；GLM-5.3-Flash NVFP4；4×B200（对照 H200 跑单测）",
+      "config": "GLM-5.3-Flash NVFP4、TP4、4×B300；--speculative-adaptive + --enable-linear-replayssm-spec；GSM8K 8-shot greedy（v0.5.23 backport + #49937 图裁剪修复）；600 题 c=300 与 100 题 c=4",
+      "gain": "decode step 时间（steady decode-only，基线 / main / 本 PR）：batch 128 → 11.39 / 12.23 / 11.64 ms；256 → 15.83 / 17.62 / 16.05；448 → 22.49 / 25.99 / 22.67 ms（相对 main 降 5%–27%，与无投机基线基本持平）。精度：GSM8K 600 题 c=300，无投机 556/600、本改动 548/600；100 题 c=4，90/100 vs 93/100。新增 GPU 单测 test_one_token_inplace_verify_matches_ring_fold（两层，tracked/untracked/padding 行逐位比对），H200 上 test_kda_* 55 passed 0 failed。",
+      "cost": "只覆盖 EAGLE-family 的单 token verify 路径；多 token verify 仍走 ring + fold。",
+      "pitfalls": {
+        "hit": "高 batch 下投机解码自适应退化成 steps=0 仍按完整多 token 路径写 recurrent ring，白付一次 ring 写 + fold，吞吐反而低于不开投机。",
+        "fix": "给单 token verify 单独开 inplace 提交（target_verify(inplace_single_step=True) + commit 跳过 fold），并加逐位一致性单测守住数值。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/sgl-project/sglang/pull/50966",
+      "status": "已验证"
+    },
+    {
+      "line": "nvidia",
+      "family": "other",
+      "name": "SGLang · DSA 草稿步共享一份 graph metadata（每 batch size 一个对象）",
+      "mechanism": "DSA attention 后端下每个 draft step 自带 DeepseekSparseAttnBackend 与自己的 CUDA-graph DSAMetadata；非 chain draft 时各 step 看到的 KV 长度相同，可共享：DeepseekSparseAttnMultiStepBackend._decide_shared_step_metadata 判定后，只有第一个 step 建 metadata，其余 step 的 decode_cuda_graph_metadata[bs] / forward_metadata 指向同一对象，replay 时 prep 只填一次（base buffers、schedule、top-k plan）。不共享的情形：chain draft、KPool metadata fusion、覆写 init_kernel_metadata 的 step backend、绕过 __init__ 的子类（SAIL multi-step backend）。顺带修 main 上 3 路 fused copy（≥4 speculative steps）只拷 base buffers、不刷新 DeepGEMM schedule 与 top-k v2 plan 的问题。",
+      "engine": "SGLang",
+      "versions": "sgl-project/sglang main（PR 56653，merged 2026-12-16T04:43Z）；GLM-5.3-Flash NVFP4 / GLM-5 NVFP4 + MTP；4×GB300",
+      "config": "GSM8K + MTP，cookbook GB300 Low Latency（TP4，EAGLE 5/1/6）与 MTP 命令（EAGLE 3/1/4，TP4，--quantization modelopt_fp4）",
+      "gain": "GLM-5.3：main 三轮 96.97/97.04/97.01 分、accept 3.570/3.621/3.595；本 PR 96.97/96.82/96.89、3.577/3.658/3.617（分数 -0.11 分在接受长度 +0.6% 的噪声内，0% error）。GLM-5：main 95.53/95.38/95.45、accept 2.815/2.810/2.812；PR 95.38/94.92/95.15、2.812/2.811/2.812（分数 -0.30 分）。主机侧：replay prep 每 draft round 少约 0.035 ms（约 10%），batch 16 GPU span 少 0.06 ms；端到端 bs=1 decode 两臂都约 463 tok/s，并发 16 中位 TPOT 共享开 4.63/4.66 ms vs 关 4.71/4.74 ms。",
+      "cost": "共享判定是保守的（chain draft、KPool fusion、自定义 backend 都不共享），收益场景有限；分数在 GSM8K 上有 -0.1~-0.3 分的小幅回落。",
+      "pitfalls": {
+        "hit": "以为每个 draft step 的 attention metadata 必须各建一份，重复做 base buffer 拷贝与 schedule/top-k 刷新，主机侧多花 ~10% 的 draft round 时间。",
+        "fix": "按各 step 看到的 KV 长度是否相同判定可否共享（_decide_shared_step_metadata），共享后 prep 只填一次；chain draft 与 fusion 场景保持独立。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/sgl-project/sglang/pull/56653",
+      "status": "已验证"
+    },
+    {
+      "line": "nvidia",
+      "family": "draft",
+      "name": "SGLang · LiLiCorr 接受 GGUF 草稿 checkpoint（24GB 量化目标 + GGUF draft）",
+      "mechanism": "LiLiCorr 的 DFlash 草稿头此前只支持 safetensors 权重；本 PR 支持 GGUF draft checkpoint（含 nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB-LiLiCorr-GGUF），从 GGUF metadata 读配置与张量映射，打包 NVFP4 权重仍走既有 ModelOpt 实现；只对 DFlash 架构且带 LiLiCorr metadata 的 GGUF 生效；NVFP4 Marlin LiLiCorr head 现阶段要求 TP1。",
+      "engine": "SGLang",
+      "versions": "sgl-project/sglang main（PR 45229，merged 2026-12-16T02:34Z）；commit 653e968；1×H100 24GB（量化目标）/ 1×B300（BF16 目标）",
+      "config": "24GB 量化 target + 24GB GGUF LiLiCorr draft，TP1；BF16 target on B300；评测用 sgl_eval（thinking 关闭 + 要求框内最终答案的 prompt）与 run_eval（不同 prompt 与抽取器）",
+      "gain": "24GB/H100：safetensors 174/200（87%）、平均接受长度 6.00 vs GGUF 174/200（87%）、AL 6.00（完全一致）。BF16/B300：safetensors 173/200（86.5%）、AL 6.10 vs GGUF 173/200（86.5%）、AL 6.10。E2E sgl_eval：H100/24GB + GGUF 192/200（96%）；换成 run_eval 的 prompt 与抽取器后 175/200（87.5%）。",
+      "cost": "NVFP4 Marlin LiLiCorr head 只支持 TP1，多卡要另走路径；GGUF 与 safetensors 的评测口径必须一致（换抽取器后得分从 96% 掉到 87.5%）。",
+      "pitfalls": {
+        "hit": "换评测 prompt 或答案抽取器后把 192/200（96%）与 175/200（87.5%）当成 GGUF 权重掉点。",
+        "fix": "同一权重两种格式、同一 prompt 集、同一抽取器对比：两种格式都是 174/200 与 AL 6.00，完全一致。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/sgl-project/sglang/pull/45229",
+      "status": "已验证"
+    },
+    {
+      "line": "nvidia",
+      "family": "draft",
+      "name": "SGLang · Mistral-Large-4 DSpark 草稿随 target 重载（权重更新后草稿不再死）",
+      "mechanism": "Mistral-Large-4 的 DSpark draft 自带无 embedding/LM head，由 DSpark worker 挂 target 的模块；/update_weights_from_disk 时 draft runner 也要重载，而 MistralDSparkMLADraftModel.load_weights 的严格缺权重检查把挂载来的 target embed_tokens / lm_head 也算成缺失，直接报错。改法：缺权重检查跳过 target 的 embed_tokens 与 lm_head，draft 真缺的权重仍抛错；新增 test_dspark_mla_reload.py。",
+      "engine": "SGLang",
+      "versions": "sgl-project/sglang main（PR 56957，merged 2026-12-16T04:55Z）；4×B300；Mistral-Large-4 NVFP4",
+      "config": "TP4 + DSpark；对同一 checkpoint 做热重载（/update_weights_from_disk，draft reload 排在 target reload 之后，依赖 #56958 与 #56956）",
+      "gain": "main：4 个 scheduler 全部在重载时死掉；修复后重载 40 s 完成且持续服务。text KL（decode 模式 teacher forcing，16 prompts 对二次采样）0.218（噪声底 0.228，PASS），重载前后 0.215（噪声底 0.208，PASS）；AIME26 30 题重载前后 27/25（三次重启间 25→27 属正常波动，bar 8.7 分）。",
+      "cost": "draft reload 依赖 target reload 完成，顺序不能颠倒；依赖同批的 #56958 / #56956 一起上。",
+      "pitfalls": {
+        "hit": "严格缺权重检查把「运行时挂载的 target embedding / LM head」当成草稿缺失权重，重载直接报错、scheduler 全死。",
+        "fix": "缺权重检查跳过 target 的 embed_tokens 与 lm_head，其余缺失照报；并加 test_dspark_mla_reload.py 覆盖重载路径。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/sgl-project/sglang/pull/56957",
+      "status": "已验证"
+    },
+    {
+      "line": "nvidia",
+      "family": "other",
+      "name": "SGLang · AMD MI355X target QKV 投影在 129-256 verify 行改走 hipBLASLt BF16",
+      "mechanism": "Muse Spark TP4 target 的 QKV(+output gate) 投影形状 [4608,8192] 在 >128 行时走 AITER 调优 BF16 表（129-256 行选 hgemm 64x64x64 tile），而 MI355X 上 hipBLASLt 的 BF16 GEMM（torch.mm）跑该形状只要 0.74-0.86x 耗时。改法：unquant_hip.py 的 _HIPBLASLT_SHAPES 改为 _HIPBLASLT_ROWS（(N,K) → 行区间映射），Kimi-K3.1 TP8 形状保留 129-512 行，(4608,8192) 改为 129-256；作用域 gfx950 + AITER；新增单测 test_unquant_hip_qkv_hipblaslt.py（1 GPU, gfx950, 需 SGLANG_USE_AITER=1）。",
+      "engine": "SGLang (ROCm)",
+      "versions": "sgl-project/sglang main（PR 56302，merged 2026-12-16T00:23Z）；MI355X (gfx950)；AITER；Kimi-K3.1",
+      "config": "MI355X 单卡、CUDA graph、权重过 MALL，逐层调用计时；GSM8K 5-shot 两遍（stderr 0.004，v1 tree over 30fd0df4b5）；E2E 用 4×MI355X TP4 + DFlash + 模拟 accept 4.05 + AgentX TP4 recipe（8000 in / 1000 out）",
+      "gain": "单层调用：128 行 28.2 → 28.3 µs（1.00x），160 行（batch 20）每层 10 µs。E2E（每并发 4 次请求取样）：c=4 771 → 774 tok/s（+0.3%），accept 3.97 → 3.96；c=16 1624 → 1637（+0.8%）；c=32 1840 → 1859（+1.0%），accept 7.24 → 7.12；c=40 1853 → 1867（+0.7%）。GSM8K main 0.9780/0.9765 vs PR 0.9773/0.9780。",
+      "cost": "收益是 kernel 级（0.74-0.86x 计时），E2E 被 main 自身波动盖住（main 在 c=32 波动 0.7%、c=40 1.4%）；精度非逐位（129-256 行约 0.04% 输出不同，源于 FP32 累加顺序）。",
+      "pitfalls": {
+        "hit": "看到 kernel 快 0.74-0.86x 就宣称端到端加速，实际 E2E 提升在 0.3%-1.0% 之间、被运行间波动吞掉。",
+        "fix": "kernel 与 E2E 分开报，并给出 main 自身的 run-to-run 波动作为噪声底；精度按『两 kernel 都在 FP64 乘积半个 BF16 ulp + 2^-24.7 Σ|x||w| 内』判定。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/sgl-project/sglang/pull/56302",
+      "status": "仅压测"
+    },
+    {
+      "line": "nvidia",
+      "family": "other",
+      "name": "SGLang · SM120（RTX PRO 6000）单请求栈移植到 main（MTP +32.9%~41.9%、DFlash2 +17.8%~20.0%）",
+      "mechanism": "Qwen4-35B-A3B 在 SM120 的单请求（bs=1）优化原本只合进已废弃的 qwen4 分支，本 PR 用 cherry-pick -x 把 12 个 PR 按合并顺序搬回 main：GDN target verify 用 8 列 value tile、QSA decode/verify 直接读 FP4/BF16 KV pool、SM120 稀疏 GQA prefill、PDL BF16 GEMV、2-8 token verify 的 fused NVFP4 Marlin MoE、--speculative-token-map 限制 DFlash2 候选、SM120 gated hyper-connection mix、fused HC 层边界、MTP draft 读私有 NVFP4 lm_head 副本（target 用 BF16 head 验证）。每个 kernel 按 SM120 + Qwen 架构 + 单请求行数 + 非确定性场景 gate。",
+      "engine": "SGLang",
+      "versions": "sgl-project/sglang main（PR 58344，merged 2026-12-16T13:08:58Z）；RTX PRO 6000 Blackwell Server Edition 96GB，driver 595.71.05；PyTorch 2.15.0、FlashInfer 0.7.7；模型 RadixArk/Qwen4-35B-A3B-NVFP4",
+      "config": "cookbook RTX PRO 6000 NVFP4 命令 + --moe-runner-backend marlin --speculative-moe-runner-backend marlin；两臂各 2 张卡、每轮新起服务；main @ eceace84ca",
+      "gain": "Marlin 路线（每臂 2 卡）：MTP LongBench-v2 120K in/2K out 140.6 → 186.8 tok/s（+32.9%，TPOT 10.31 → 7.25 ms）；MTP 8K/1K 221.0 → 307.6（+39.2%）；MTP ShareGPT 223.3 → 316.9（+41.9%）；DFlash2 120K/2K 188.8 → 193.2（+2.3%）；DFlash2 8K/1K 279.2 → 335.0（+20.0%）；DFlash2 ShareGPT 275.1 → 324.0（+17.8%）。默认 MoE 路线（auto → FlashInfer CUTLASS，ShareGPT）：并发 1 238.6 → 315.3 tok/s（+32.2%），并发 128 1891.2 → 1997.1（+5.6%）。decode step 普遍缩短 15%-30%；DFlash2 在 120K 上每步接受 token 由 3.71 降到 3.28，抵消了大部分 step 缩短（8K 与 ShareGPT 接受长度不变）。",
+      "cost": "只覆盖 SM120 + Qwen 架构 + 单请求（行数 ≤ 投机草稿 token 数）路径；12 个 PR 约需逐个 cherry-pick 冲突消解；DFlash2 长上下文接受长度有回落。",
+      "pitfalls": {
+        "hit": "把 DFlash2 120K 的接受 token 从 3.71 掉到 3.28 误判为精度问题，或把 +2.3% 当成移植失败。",
+        "fix": "分档看：短上下文（8K/ShareGPT）+17.8%~20.0% 说明栈本身有效，120K 是接受长度回落抵消；接受长度要单独列出来。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/sgl-project/sglang/pull/58344",
+      "status": "可上生产"
+    },
+    {
+      "line": "nvidia",
+      "family": "other",
+      "name": "TensorRT-LLM · recurrent state 主机侧开销降到 1/5、每步 H2D 拷贝走 CopyPlan",
+      "mechanism": "为 Mamba / GDN / KDA / K3 的 recurrent state 上传建立统一 device-copy 抽象：device_copy.py 新增 upload、snapshot_host、DeviceCopyBuffer.holds_last_upload 与 8 个 H2D CopySite 成员；CUDAGraphRunner.replay 只在 replay 成功后调 prologue_copier.on_graph_replay()；draft 接受记录与 suspend 处理从 Glm5NextCacheManager 移到 KDAReplayHost；KdaMetadata 继承 KimiK3MambaMetadata、RubinKdaMetadata 继承 KdaMetadata；Qwen35HybridCacheManager._skips_steady_state_index_upload 被删除。",
+      "engine": "TensorRT-LLM",
+      "versions": "NVIDIA/TensorRT-LLM main（PR 23948，merged 2026-12-16T15:12:41Z，JIRA TRTLLM-18733）；1×B200；Qwen3.5-4B",
+      "config": "固定 batch 32 合成请求、500 step 取中位（state index setup + metadata preparation）；H2D 总量覆盖 26 个 decode/prefill case、1,040 个单独 profile 的 step；顺序反转复测",
+      "gain": "主机准备时间：Mamba2 99.16 → 20.63 µs（-79.2%）；GDN 47.65 → 25.35 µs（-46.8%）；KDA 109.61 → 30.15 µs（-72.5%）；Kimi K3.1 121.23 → 41.36 µs（-65.9%）；Kimi K3 VL 130.89 → 48.77 µs（-62.7%）。H2D 拷贝次数 2,320 → 1,880（-19.0%），H2D 字节 299,520 → 285,440（-4.7%），累计 GPU H2D 时间 1,991.05 → 1,549.07 µs（-22.2%）。端到端（Qwen3.5-4B）Regular 1,169.04 → 1,169.04（<0.01%），DFlash 1,338.51 → 1,341.55（+0.23%），无实质回退。",
+      "cost": "13 个测试文件改动（import 与 CopySite 顺序），CI 列表未变、CI 结果未核；收益集中在 recurrent 模型的准备阶段，不改变端到端吞吐（DFlash +0.23%）。",
+      "pitfalls": {
+        "hit": "以为 H2D 字节减少等于拷贝变便宜，或把主机侧 -46.8%~-79.2% 直接当成端到端加速。",
+        "fix": "分开报三个口径：主机准备时间、H2D 次数/字节/累计时间、端到端吞吐（本例端到端基本不变）。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/NVIDIA/TensorRT-LLM/pull/23948",
+      "status": "已验证"
+    },
+    {
+      "line": "nvidia",
+      "family": "other",
+      "name": "TensorRT-LLM · Qwen4-Exp 直接拒绝无法回滚 PLE/QSA 状态的草稿器",
+      "mechanism": "Qwen4-Exp 的 modeling_qwen4_exp.py 在 init 时按投机模式做能力校验：凡 use_one_engine() 或 has_spec_drafter() 为真、且不属于 vanilla MTP 或 linear MTP-Eagle（use_dynamic_tree=False）的组合，一律抛 UnsupportedError —— 被拒的有 dynamic-tree MTP、NGram、Eagle3、standalone SA、DFlash；num_nextn_predict_layers=1 只在允许的 MTP 路径设置。运行时 PLE 与 QSA 的 dynamic tree 回滚被推迟。",
+      "engine": "TensorRT-LLM",
+      "versions": "NVIDIA/TensorRT-LLM main（PR 23947，merged 2026-12-16T09:06:11Z，JIRA TRTLLM-18237）",
+      "config": "CPU-only 初始化检查，CUDA 隐藏时 12 个 CPU 用例 14.32 s 全过，每个新用例 <5 ms；feature-combination-matrix.md 增加 qwen4-mtp 脚注把线性投机解码限制在 vanilla MTP 或关闭 dynamic tree 的 linear MTP-Eagle",
+      "gain": "无加速数字（初始化期守门）。作用是把 6 类不受支持的组合从『运行时行为不确定』提前到『启动即报 UnsupportedError』：新增/修改测试 test_qwen4_exp_support.py（+85/-2）覆盖 6 个拒绝用例与 4 个接受用例（linear MTP-Eagle、vanilla MTP、带 SA 增强的 MTP、hidden-state capture）。",
+      "cost": "暂时禁用了 Qwen4-Exp 上的 dynamic-tree MTP、NGram、Eagle3、SA、DFlash（运行时回滚未实现）。",
+      "pitfalls": {
+        "hit": "在 Qwen4-Exp 上开 dynamic-tree MTP / NGram / Eagle3 / DFlash，期望走同一条 MTP 路径，结果行为不可预期。",
+        "fix": "先查 feature-combination-matrix.md 的 qwen4-mtp 脚注；只支持 vanilla MTP 与关闭 dynamic tree 的 linear MTP-Eagle，其余组合启动即报 UnsupportedError。"
+      },
+      "evidence": "A",
+      "url": "https://github.com/NVIDIA/TensorRT-LLM/pull/23947",
+      "status": "已验证"
+    },
+    {
+      "line": "nvidia",
+      "family": "other",
+      "name": "TensorRT-LLM · 修正 context-parallel 的 KV 容量计算并接受 Ulysses 布局（含投机位 dummy cache）",
+      "mechanism": "mapping.py 引入 mpi_rank_offset（影响 rank 校验、pipeline rank 环绕、进程组 rank、相等性、哈希与序列化）与显式 MoE 维度（显式维度必须相乘等于 TP×CP，未指定维度自动推导；只有 Ring CP 支持 MoE）；modeling_auto.py 增加 check_cp_ulysses_support（目标类没有 supports_cp_ulysses=True 即抛 ValueError，含独立 vision encoder）；communicator.py 的 Ulysses+TP 断言只在 subgroup fallback 前生效；graphs.py 的 cp_size 除法按 KV cache manager 版本分 legacy / V2 两条路径；kv_cache_manager_v2.py 的 Helix dummy 用 rank 本地 history + 全局 prompt 长度。",
+      "engine": "TensorRT-LLM",
+      "versions": "NVIDIA/TensorRT-LLM main（PR 23726，merged 2026-12-16T14:08:39Z）；B200",
+      "config": "2,209 个定向 CPU 测试 + 16 个 Helix dummy-cache 用例（B200）通过；CI 流水线 #75903、#75946 失败、#75963 不稳定（失败细节不可得）；新增 l0_b300.yml 用例 test_helix_generation_dummy_cache_covers_speculative_positions（rank 0-7，FP8 与 NVFP4）与 l0_cpu.yml 用例 unittest/executor/test_helix_request_length.py",
+      "gain": "无加速数字。作用是修掉 CP 场景下的 KV 容量估错（Helix/Ring/Ulysses 的 cache estimator、BaseWorker.submit 长度处理）与 Ulysses 布局被误用导致的加载失败；新增的 dummy cache 用例专门覆盖投机位（speculative positions）在 rank 0-7 上的覆盖。",
+      "cost": "只有 Ring CP 支持 MoE；Ulysses/Helix + MoE 的组合需要重新评估；本 PR 大量新测试函数未进 test-db 列表，当前 head 的结果未确立。",
+      "pitfalls": {
+        "hit": "在 Ulysses 布局上加载没有 supports_cp_ulysses=True 的模型（或其 vision encoder），或 MoE 配非 Ring CP，行为不确定。",
+        "fix": "加载期用 check_cp_ulysses_support 拒绝，MoE 只在 Ring CP 下启用；容量按 Helix/Ring/Ulysses 分别估算，别套 legacy 公式。"
+      },
+      "evidence": "A",
+      "url": "https://github.com/NVIDIA/TensorRT-LLM/pull/23726",
+      "status": "实验性"
+    },
+    {
+      "line": "nvidia",
+      "family": "other",
+      "name": "Model-Optimizer · LiLiCorr 增加接受长度（TV 距离）损失项（AL +5.5%~6.3%）",
+      "mechanism": "T=1 采样下投机接受第 s 个草稿的概率是 1-TV(p_s,q_s)=sum_x min(p_s(x),q_s(x))，并在第一次拒绝处停止，接受长度 = sum_s prod_{j<=s}(1-TV(p_j,q_j))。原有 LiLiCorr 各项都不优化这个量：calibration 项（#2589）逐 slot 把候选分布拟合到 target 在 k 个候选上的重归一化，忽略 lattice 之外的 target 质量，且把靠后的 slot 与靠前的等权。新增 `dflash_lilicorr_w_tv`（默认 0、关闭）：沿 ground-truth 前缀计算期望被接受的草稿 token 数并像其它项一样归一化（按 block 求和、除以监督 slot 数），无新参数、不改服务。",
+      "engine": "Model-Optimizer (LiLiCorr 训练)",
+      "versions": "NVIDIA/Model-Optimizer main（PR 3765，merged 2026-12-16T01:35:15Z）",
+      "config": "lilicorr_conv.yaml 加 `dflash: dflash_self_logit_distillation: true, dflash_lilicorr_w_ce: 0.05, dflash_lilicorr_w_pen: 0.0`，再叠加 dflash_lilicorr_w_tv（acceptance term）",
+      "gain": "加入接受项后，各并发档位上平均接受长度（AL）提升 5.5%–6.3%，tokens/s 提升 4.5%–6.5%。",
+      "cost": "训练侧新增一个损失项（w_tv 默认 0，需显式打开）；该损失只作用于 LiLiCorr 自己的重排分布，不影响其它 dflash_lilicorr_* 项，也不改服务路径。",
+      "pitfalls": {
+        "hit": "沿用 calibration 项（逐 slot 拟合重归一化候选分布）做 LiLiCorr 训练，以为能提升接受长度，实测与 T=1 服务的奖励量不一致。",
+        "fix": "显式加 dflash_lilicorr_w_tv（接受长度项），与 w_ce/w_pen 一起调；用 AL 与 tokens/s 而不是训练 loss 判断收益。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/NVIDIA/Model-Optimizer/pull/3765",
+      "status": "已验证"
+    },
+    {
+      "line": "nvidia",
+      "family": "other",
+      "name": "Megatron-LM · 修复推理模式下 MTP commit 图捕获的 version counter 错误",
+      "mechanism": "用 MTP 投机解码 + KV cache + local CUDA graph 起服务时，controller 在 torch.inference_mode() 之外分配 commit buffer，而图捕获在 inference_mode 内部消费这些 buffer，RMSNorm 前 viewless 转换把普通张量与推理张量混在一起，触发 version counter 错误。改法：detach hidden slice 而不拷贝共享 buffer。",
+      "engine": "Megatron-LM (inference)",
+      "versions": "NVIDIA/Megatron-LM main（PR 10715，merged 2026-12-16T02:59:57Z）",
+      "config": "推理服务器启动路径：MTP speculative decoding + KV caching + local CUDA graphs；本 PR 改 controller 的 commit buffer 归属（controller 建在 inference mode 之外）",
+      "gain": "无加速数字（修的是启动期崩溃）。作用是让『推理模式 + MTP + KV cache + 本地图捕获』这条组合能正常启动：修复前在 RMSNorm 处报 version-counter error，修复后不再混用普通与推理张量。",
+      "cost": "改动很小（commit buffer 归属调整），但属于启动期硬门禁：不修就用不了这条组合。",
+      "pitfalls": {
+        "hit": "在 torch.inference_mode() 外分配 MTP commit buffer、图捕获内消费，RMSNorm 前 viewless 转换混用普通/推理张量，报 version counter 错误。",
+        "fix": "controller 的 commit buffer 改在 inference mode 内分配，或 detach hidden slice 时不共享 buffer。"
+      },
+      "evidence": "A",
+      "url": "https://github.com/NVIDIA/Megatron-LM/pull/10715",
+      "status": "已验证"
+    },
+    {
+      "line": "nvidia",
+      "family": "draft",
+      "name": "llama.cpp · Qwen4-35B-A3B DFlash2 草稿取 attn_mix tap（接受率 10%→51%~61%）",
+      "mechanism": "HF 上的 Qwen4-35B-A3B DFlash2 草稿是在 target 被打 tap 层的混合注意力输入（attn_mix，与 SGLang/vLLM 的取法一致）上训的，而 master 给 DFlash 的是 hyper-connection 均值（hc_stream_mean(res_hc)），特征错位。改法：转换时 DFlashModel 按 dflash_config.feature_tap_mode 写 dflash.target_feature_tap（hc_mean→layer_input，attn_mix→attn_input）；运行时新增上下文标志 llama_set_embeddings_layer_inp_attn（llama-ext.h），置位后 qwen4exp 取 attn_mix.cur 而不是 hc_stream_mean；DFlash init 读 draft 的 key，attn_input 则置标志，target 拒绝则直接报错而不是用错特征跑（无 key 的旧 draft 行为不变）。",
+      "engine": "llama.cpp",
+      "versions": "ggml-org/llama.cpp master（PR 33695，merged 2026-12-16T15:07:39Z）；配套转换修复 PR 34791；RTX PRO 6000 Blackwell",
+      "config": "Qwen4-35B-A3B Q4_K_M target + RadixArk DFlash2 草稿转 Q8_0；--spec-draft-n-max 7，greedy，512 tokens，-np 1 -fa on；incoai/Qwen4-35B-A3B-DFlash2 另测",
+      "gain": "t/s（无投机 → 旧 layer_input tap → 修好的 attn_input tap）：code 210 → 282 → 434（接受率 29% → 51%）；math 210 → 369 → 510（41% → 61%）；prose 210 → 172 → 203（10% → 14%）；json 209 → 276 → 495（26% → 58%）。incoai 同一配置草稿：attn_input 下接受 49%–62%，不用时 10%–45%。两种 DFlash2 跑法输出文本完全一致，device-buffer 与 host-copy（LLAMA_DFLASH_DEV=0）路径也一致；Qwen3.8-27B + 其 DFlash2 草稿（无 key）行为不变。",
+      "cost": "只对记录了 feature_tap 的草稿生效；旧草稿（无 key）仍走 hc 均值，接受率仍低；需要重转草稿 checkpoint。",
+      "pitfalls": {
+        "hit": "以为 DFlash2 草稿加载后就能用，发现 code/json 接受率只有 26%–29%、prose 甚至比无投机慢（172 vs 210 t/s），根因是 tap 特征错位。",
+        "fix": "转换草稿时写入 dflash.target_feature_tap=attn_input，运行时置 llama_set_embeddings_layer_inp_attn；target 不支持时直接报错而不是静默用错特征。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/ggml-org/llama.cpp/pull/33695",
+      "status": "已验证"
+    },
+    {
+      "line": "nvidia",
+      "family": "draft",
+      "name": "llama.cpp · 修复 Qwen4 DFlash 草稿的词表导出（set_vocab TypeError）",
+      "mechanism": "DFlash 草稿转换时会对 DFlash 实例调用 target 的词表处理函数，而 Qwen4 的 handler 不能用零参数 super()，导致转换直接失败。改法：保留 Qwen4 pre-tokenizer，支持 Transformers 4 下的本地 TokenizersBackend 文件；只改转换路径，运行时的输入选择由 #33695 承担。",
+      "engine": "llama.cpp (convert)",
+      "versions": "ggml-org/llama.cpp master（PR 34791，merged 2026-12-16T11:21:52Z）；Transformers 4.57.6",
+      "config": "已有 test-conversion-fp8 CTest + 两个本地词表回归用例在 CPU 上通过；用合成原生 Qwen4 tokenizer 与基于 tokenizer-compat/ 的 DFlash 草稿校验词表输出",
+      "gain": "无加速数字（转换期修复）。作用是让 Qwen4 DFlash 草稿能完成转换：修复前 DFlash 用例复现 set_vocab TypeError，修复后转换通过、词表输出正确。",
+      "cost": "改动仅限转换器；依赖 #33695 的运行时配合。",
+      "pitfalls": {
+        "hit": "转换 Qwen4 DFlash 草稿时报 `set_vocab` TypeError（DFlash 实例调用 Qwen4 词表 handler 时不能用零参数 super()）。",
+        "fix": "改转换器里的词表处理调用（保留 Qwen4 pre-tokenizer，支持 Transformers 4 的本地 TokenizersBackend），并用合成 tokenizer + DFlash 草稿做回归。"
+      },
+      "evidence": "A",
+      "url": "https://github.com/ggml-org/llama.cpp/pull/34791",
+      "status": "已验证"
+    },
+    {
+      "line": "nvidia",
+      "family": "draft",
+      "name": "ROCm ATOM · Kimi K3 的 DSpark 草稿可从零训练（bf16 蒸馏，Mooncake 传隐状态）",
+      "mechanism": "AtomRL 之前能训 Eagle3 与 DFlash 草稿，但训不了 Kimi K3 用的 DSpark 草稿；K3 在 TP=8 下占满一个 MI355X 节点，teacher 与草稿训练需要分节点。做法：N-1 个节点各跑一个 TP=8 的 ATOM teacher，prefill 已存响应并通过 Mooncake 发送第 2/23/47/71/89 层的隐状态，1 个草稿节点用 8 卡训练；新增 DSparkModel 与其 HF loader、Kimi K3 parser、ATOM teacher actor 与分段 Mooncake store；ATOM 的 RLHFModelRunner 不再 import torchspec，隐状态存储由 mooncake_config[\"store_qualname\"] 指向的 callable 构建，只有 TP rank 0 写入。",
+      "engine": "ROCm ATOM / AtomRL（训练侧）",
+      "versions": "ROCm/ATOM main（PR 4135，merged 2026-12-16T09:16:26Z）；镜像基于 atomrl/docker/Dockerfile.dev 的 d0c5c10b2；1× 8×MI355X 节点",
+      "config": "examples/SDDD/Kimi_K3_SDDD_MI355_ATOM 覆盖数据准备、训练、导出与 benchmark；导出后给 ATOM 的 --method dspark 使用",
+      "gain": "无推理加速数字（训练侧能力）。可验证结果：AtomRL 单测 1,437 passed / 42 skipped；引用 RLHFModelRunner 的 11 个 ATOM 测试文件 710 passed / 20 skipped；GPU 侧 AtomRL 单测 22 passed（2 个失败与本 PR 无关：一个缺 MODEL_PATH、一个在 merge base 同样失败）；examples 1-7 与 9 各有一次通过运行。",
+      "cost": "训练需要 N-1 个 teacher 节点 + 1 个草稿节点（K3 TP=8 占满一个节点）；breaking change：mooncake_config 缺 store_qualname 时 configure_hidden_states 抛 ValueError（原用内置 TorchSpec EagleMooncakeStore 的调用方需改成显式传 callable 路径）。",
+      "pitfalls": {
+        "hit": "沿用内置 TorchSpec EagleMooncakeStore 的调用方升级后直接报 `ValueError`（mooncake_config 没有 store_qualname）。",
+        "fix": "在 mooncake_config 里显式给出构建隐状态存储的 callable 点分路径，训练器按该路径建 store。"
+      },
+      "evidence": "A",
+      "url": "https://github.com/ROCm/ATOM/pull/4135",
+      "status": "实验性"
+    },
+    {
+      "line": "nvidia",
+      "family": "other",
+      "name": "vLLM · DSpark 草稿可用 use_confidence_head=false 退回在线接受率估计器",
+      "mechanism": "开自适应验证时，带 confidence head 的 DSpark 草稿总是从 head 取接受置信度，无法改用在线接受率估计器；此前唯一的绕法是复制一份草稿并在 config.json 里写 enable_confidence_head: false。改法：SpeculativeConfig 新增方法级选项 use_confidence_head: bool | None = None（非 DSpark 方法会被现有 supported_options 检查拒绝），DSparkSpeculatorConfig.apply_options 在为 False 时把草稿 hf_config 的 enable_confidence_head 置 False（与 dspark_draft_topk 同样的施加路径）；默认 None 保持原行为，禁用后 head 权重不加载。",
+      "engine": "vLLM",
+      "versions": "vllm-project/vllm main（PR 73818，merged 2026-12-16T14:36:41Z）；文档 docs/features/speculative_decoding/adaptive_verification.md",
+      "config": "vllm serve Qwen/Qwen3-8B --port 8000 --max-model-len 4096 --speculative-config '{ \"method\": \"dspark\", \"model\": \"deepseek-ai/dspark_qwen3_8b_block7\", \"num_speculative_tokens\": 7, \"enable_adaptive_verification\": true, \"use_confidence_head\": false }'",
+      "gain": "无加速数字（配置开关）。作用是把『强制用在线估计器』从『复制草稿 checkpoint + 手改 config.json』变成一行服务参数，且禁用后不再加载 head 权重（省一份 head 的显存）。",
+      "cost": "只对 DSpark 生效；换用估计器后接受率分布与 head 路线不同，需重新标定。",
+      "pitfalls": {
+        "hit": "想让 DSpark 用在线接受率估计器，只能复制一份草稿并手改 config.json（enable_confidence_head: false），多占一份 checkpoint 空间。",
+        "fix": "直接用服务参数 use_confidence_head: false（方法级选项，其它方法会明确拒绝），head 权重也不再加载。"
+      },
+      "evidence": "A",
+      "url": "https://github.com/vllm-project/vllm/pull/73818",
+      "status": "已验证"
+    },
+    {
+      "line": "nvidia",
+      "family": "other",
+      "name": "vLLM · 稀疏保持策略下 Mamba decode checkpoint 可随投机解码一起卸载",
+      "mechanism": "稀疏保持（prefix_cache_retention_interval=0，默认）+ OffloadingConnector 时，Core 的 MambaManager 会把最新的共格 decode state 通过 _decode_resume_block_idx / cache_blocks_on_free 缓存到空闲块上；但 OffloadingConnectorScheduler._store_finished_decode（#69873 引入）把 finish 时的 decode checkpoint 快照用 `vllm_config.speculative_config is None` 挡掉，于是开异步 MTP 时 request_finished() 跳过 collect_finished_decode_states()，decode 状态永远进不了卸载链。改法：去掉该 guard；collect_finished_decode_states 的 confirmed_tokens = max(0, num_computed_tokens - num_in_flight_tokens)、scheduler_block_size 与 num_offloadable_tokens 的口径本来就与 MambaManager.cache_blocks_on_free 对齐。",
+      "engine": "vLLM",
+      "versions": "vllm-project/vllm main（PR 74672，merged 2026-12-16T07:07:08Z）；base commit 924b1288dc9a403da8797946a830fb8fd48a61af；修复合入 commit 7a4629a",
+      "config": "prefix_cache_retention_interval=0（默认）+ OffloadingConnector；测试加 AsyncScheduler + MTP（num_speculative_tokens=3、num_speculative_blocks=1、num_hash_lookahead_tokens=1）覆盖稀疏 Mamba decode checkpoint 往返",
+      "gain": "无加速数字。作用是让『稀疏保持 + Mamba 状态卸载 + 投机解码』三条同时成立时 decode 状态也能被卸载（此前一开 MTP 就整条丢弃，卸载链断掉）。",
+      "cost": "无新增配置；改动是把一个过宽的保护条件收窄成按场景判断。",
+      "pitfalls": {
+        "hit": "以为 Mamba 状态卸载和投机解码互斥，就用 `speculative_config is None` 把 finish 时的 decode checkpoint 快照整个挡掉，结果一开 MTP 状态就再也进不了卸载链。",
+        "fix": "按 confirmed_tokens / scheduler_block_size / num_offloadable_tokens 与 MambaManager.cache_blocks_on_free 的同一口径判定，别用整条路径的开关。"
+      },
+      "evidence": "A",
+      "url": "https://github.com/vllm-project/vllm/pull/74672",
+      "status": "已验证"
+    },
+    {
+      "line": "nvidia",
+      "family": "other",
+      "name": "vLLM · Blackwell sm_121 启用 FP8 QSA 稀疏注意力并重调 Split-K（MTP verify 1.40x–2.18x）",
+      "mechanism": "Qwen4Exp 的 FP8 稀疏分页注意力（qsa_fp8.py）在 sm_121 上没被启用（use_fp8_decode_kernel 只判 _is_sm100_family），且沿用按 148 SM GB300 调的表（(32,64,4)，最多 1,536 CTA，在 48 SM 上是 32 波），FP32 partial_output 读写被放大 64 倍压 LPDDR5x 带宽。改法：加 48 SM 的 _SM121_DECODE_CONFIG_TABLE 与 _select_sm121_config()，按计算能力 (12,1) 门控（该能力唯一对应 GB10 DGX Spark）。",
+      "engine": "vLLM",
+      "versions": "vllm-project/vllm main（PR 74416，merged 2026-12-16T06:51:25Z）；DGX Spark GB10 sm_121（48 SM，273 GB/s LPDDR5x）；Qwen4-35B-A3B 与 Qwen3.8-Flash-Next",
+      "config": "kernel：冷 L2 配对 CUDA-graph replay（16,384 页 KV 池，block table 每轮轮转过 96 MB 超出 24 MB L2，TOPK=2048，D=256，BLOCK_TOPK=512，COMPRESS_RATIO=4）；E2E：Qwen/Qwen4-35B-A3B-FP8 + SPEED-Bench throughput_2k/throughput_8k，greedy，每臂两次交错启动（ABBA）",
+      "gain": "kernel（FP8 KV）：1.04x–2.18x，M=1（TP=2）1.19x–1.28x，bp=16..24（MTP verify 与中并发 decode）1.40x–2.18x，Qwen3.8-Flash-Next TP=2 M=16 时 134.02 → 65.81 µs（2.04x）、M=24 213.20 → 97.69 µs（2.18x）；BF16 KV 1.02x–1.39x（bp=16..24 时 1.28x–1.39x），bp=1024..2048 中性。E2E 1×DGX Spark（TP=1）：无投机 8K prefill c=1 TTFT 886.64 → 820.96 ms（-7.41%）、12.52 → 13.15 tok/s（+5.04%）；MTP k=3 c=1 49.20 → 50.44 tok/s（+2.53%）、TPOT -0.88%；c=4 TTFT 938.05 → 913.30 ms（-2.64%）。2×DGX Spark（TP=2，200GbE RoCEv2）：MTP k=3 c=1 TPOT 12.57 → 12.07 ms（-3.92%）、66.49 → 67.90 tok/s（+2.11%）；c=8 TPOT 38.59 → 37.09 ms（-3.89%）、166.62 → 168.44（+1.09%）。精度：GSM8K 50 题 MTP k=3 greedy，main 50/50、本 PR 49/50；kernel 余弦相似度 ≥0.999996（max_diff ≤1.22e-4）。",
+      "cost": "收益集中在 QSA 层（Qwen4-35B-A3B-FP8 里 30 GDN + 40 MoE + 10 QSA 层），无投机单并发时 QSA 只占 step 约 0.5%（10 次调用 ~130 µs / 26.27 ms），因此 E2E 基本中性；TP=1 时线性/MoE 权重无法减半，收益更小。",
+      "pitfalls": {
+        "hit": "把 148 SM GB300 调好的 Split-K 表用在 48 SM 的 GB10 上，CTA 数达 32 波，FP32 partial_output 流量放大 64 倍，稀疏注意力反而更慢。",
+        "fix": "按计算能力 (12,1) 单独建表（_SM121_DECODE_CONFIG_TABLE + _select_sm121_config），并用冷 L2 配对 replay 测 kernel，避免被 L2 命中掩盖。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/vllm-project/vllm/pull/74416",
+      "status": "已验证"
+    },
+    {
+      "line": "nvidia",
+      "family": "other",
+      "name": "vLLM · ROCm Ergo（8×MI355X TP8+EP8 + DSpark）走 amd_kernels 融合路由，草稿路径 1.34x–1.66x",
+      "mechanism": "Ergo（Amazon-FMR/Ergo）在 8×MI355X、TP8+EP8、DSpark 投机解码下，decode/verify 步（M = n_seqs×(k+1) = 28–288 行/卡）、prefill chunk（2K–32K 新 token）与草稿步都跑通用 kernel。本 PR 在 vllm/models/ergo/amd/ 下加 amd_kernels 路由：attn_qkv_fused（wqkv GEMM + q/k RMSNorm + RoPE + KV insert，≤512 行）、attn_wo_skinny（≤768 行）、moe_experts / moe_router（≤288 行）、shared_ffn / dense_ffn、ergo_boundary_attn / ergo_boundary_ffn（≤16384 行）、ergo_lm_head（TP8 分片）、ergo_draft_markov（BF16 DSpark Markov 链一次 launch）、ergo_draft_attention、ergo_draft_context_store；三个默认关闭的内存换速度开关（ergo_replicated_vocab_table +7.5 GiB/卡、ergo_attn_proj_dual_weights +2.4 GiB/卡、ergo_ffn_packed_weights）。",
+      "engine": "vLLM (ROCm)",
+      "versions": "vllm-project/vllm main（PR 74450，merged 2026-12-16T07:23:42Z）；8×MI355X (gfx950)；amd-kernels v20261215.01+4e5d7fd；推理参考 AMD CI (InferenceX ergo/vllm/mi355x-fp4-mtp/agentic.yaml)",
+      "config": "TP8+EP8，DSpark k=6，block rejection，Ergo 的 FP32 draft head；AgentX 满一小时（3600 s，每点冷前缀缓存起新服务，agentx-harness 1.0.14，合成接受长度 3.96，--monokernel）；aiperf 310 s 集成跑",
+      "gain": "AgentX 3600 s（p90 interactivity / 总吞吐）：C8 本 build 282.0 / 338.5 / 59,447 tok/s vs AMD CI 230.2 / 316.0 / 58,116 → interactivity +22.5%、吞吐 +2.3%；C16 225.0 / 297.9 / 110,181；C32 121.1 / 207.7 / 207,978 vs AMD CI 74.9 / 150.7 / 162,311 → +61.7% / +28.1%。aiperf 310 s 集成跑：Effective Total Throughput 113,355.95 tok/s、202.3 s p50 首 token、113.1K tok/s，对比 AMD CI 167.9 / 3.36 s / 100.4K。草稿路由单层：ergo_draft_context_store M=28..16384 与 stock bit-equal，该层 1.34x–1.66x；ergo_draft_attention M=28..288 @40K context 余弦 0.999993、KV cache 相等、graph == eager；ergo_draft_markov BF16 链 M=28..288（8 rank）0 token mismatch。",
+      "cost": "约 3.3k 行新增、18 个文件，作者自评复杂度高、计划按 attention/MoE/boundary/lm-head 分拆；需 amd-kernels #48（Dockerfile.rocm 的 AMD_KERNELS_TAG 升到 v20261215.01+4e5d7fd），旧 amd_kernels 会在建模期回退 stock；三个内存开关默认关（合计最多 +9.9 GiB/卡）；16 行以下（1-2 条并发）的 target step 不在实测覆盖范围内；无路由级 GPU 测试进仓（需 8×gfx950 + Ergo checkpoint）；C8 吞吐优势仅 +2.3% 且未做重复噪声跑，C24 未测。",
+      "pitfalls": {
+        "hit": "amd_kernels 版本旧于 #48 时，相关路由条目缺失，模型构建期直接失败或整条回退到 stock kernel，性能收益消失。",
+        "fix": "锁 AMD_KERNELS_TAG=v20261215.01+4e5d7fd 并用 akr_glue.check_package 在加载期校验；MoE 路由在 DP/CP 的 all-to-all 场景会主动降级。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/vllm-project/vllm/pull/74450",
+      "status": "实验性"
+    },
+    {
+      "line": "nvidia",
+      "family": "other",
+      "name": "vLLM · DFlash2 支持 dual_key_gumbel 水印（watermark 成本 0.4%–3.2%）",
+      "mechanism": "DFlash2 草稿用 key-A 的 Philox Gumbel 噪声采样；DraftWatermarker.sample_candidates 改走融合的候选遍历 kernel draft_philox_candidate_sample，key 规则与恢复路径一致；_draft_step_kernel 的 skip/dedup 主体抽成共享 @triton.jit helper _draft_skip_mask（沿用 #67947 的 prompt 边界修复）。无水印配置的服务端行为不变（仍走 _selector_walk_kernel）；LiLiCorr 与 DSpine（DSpark 子类）仍被拒绝。",
+      "engine": "vLLM",
+      "versions": "vllm-project/vllm main（PR 68688，merged 2026-12-16T02:13:27Z，上游基线 6d779a4ff1）；1×H100 SXM",
+      "config": "Qwen/Qwen3.8-27B，7 个草稿 token，key 42，context_width=4，dedup none，T=1.0、top-p 1.0、256 max / 64 min token；检测 p ≤ 0.01（256 token），detector α=0.4",
+      "gain": "接受长度（带水印）：DFlash2 3.91，MTP 3.63–3.72，DSpark 3.75–3.79。DFlash2 的水印吞吐成本 (no-wm − wm)/no-wm 在并发 1/8/32 分别为 +0.9% / +3.2% / +0.4%（正数表示更慢，各并发区间重叠）。检测率区间（Dolly 93.3%、C4 99.7%、HumanEval 7.3%、GSM8K 12.7%、JSON 41.0%，对照无水印 DFlash2 的 77.3%/100%/4.9%/8.7%/19.0%）；用错 key（43）时任一格最多 3.7% 被检出。FULL CUDA graph：DFlash2 图捕获后融合 kernel 被捕获 49 次，无 eager 回退。",
+      "cost": "水印本身带来 0.4%–3.2% 吞吐成本；检测率随内容域差异大（HumanEval 7.3%、GSM8K 12.7%）。",
+      "pitfalls": {
+        "hit": "给 DFlash2 草稿套水印后，用 DFlash2/MTP/DSpark 三者的检测区间互相比较来排名，结论不成立（三者区间在各域都重叠）。",
+        "fix": "只报各方法自身区间与对照区间，别做跨方法排名；错 key 必须复测以排除假阳性。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/vllm-project/vllm/pull/68688",
+      "status": "已验证"
+    },
+    {
+      "line": "nvidia",
+      "family": "other",
+      "name": "vLLM-TPU · GLM-5.2 MTP5 decode 非主干延迟 5.82→~3.5 ms（吞吐 +7.50%，接受率不变）",
+      "mechanism": "GLM-5.2 MTP5 decode 的非主干开销优化：①EP32（DP16×TP2）词表并行 lm_head + 分布式 local argmax（get_top_tokens 把 [EP,2,rows] 的 (f32_bits,i32_idx) 打进一次 4–12 KB all_to_all，tie-break 与 torch.argmax 一致）；新增 TPU_DP_VOCAB_PARALLEL_LM_HEAD_ONLY，让 embed_tokens 留在 TP、只有 ParallelLMHead 跨全部 DP×TP 分片，省掉 6 次/步 DP16 reduce-scatter（约 0.49 ms/步）；②MTP eh_proj 从复制的 BF16 nn.Linear(2H,H)（151 MB）换成 ColumnParallelLinear（75.5 MB/rank，逐位一致）；③MTP loop 步骤 1–4 的 T=16 MoE 走 glm52_moe.decode；④mtp_fused_loop 支持 IndexShare 与 EP-DP lockstep，并把 draft_top_tokens 放进融合循环。",
+      "engine": "vLLM-TPU",
+      "versions": "vllm-project/vllm-torchtpu main（PR 4721，merged 2026-12-16T12:26:48Z）；TPU v7x-32；16-DP 公共窗口；基线 develop/glm52-serving @ #4589",
+      "config": "scripts/glm52_bench/serve.sh 的 decode recipe：TPU_DP_VOCAB_PARALLEL=1、TPU_DP_VOCAB_PARALLEL_LM_HEAD_ONLY=1、TPU_GREEDY_TOP_TOKENS=1、VLLM_TPU_FUSED_DRAFT_LOOP=1；decode-90k-c128-mtp5",
+      "gain": "decode step 均值 40.457 ms → 38.515 ms（v1，+5.04% 吞吐 652.54 → 685.44）→ 37.635 ms（v2 最终，-2.822 ms/步，-6.98%），fixed-3.3 吞吐 652.54 → 701.47 tok/s/chip（+7.50%），实际 tok/s/chip 880.44 → 940.61（+6.83%）；平均接受长度基本不变（4.4525 → 4.4437 → 4.4250）。CPU 单测 181 passed 0 failed（含 EP 分片 get_top_tokens 的 tie-break 用例）。",
+      "cost": "仍是 TPU 专用路径（DP16×TP2 词表并行），不支持 PCP>1；lm_head 跨 DP 分片改变了权重分布（权重按方法原地 permute）；接受长度微降 0.03。",
+      "pitfalls": {
+        "hit": "在 DP16 下仍把 embed_tokens 词表并行摊到全部 DP 槽，每步多 6 次 reduce-scatter（约 0.49 ms/步）。",
+        "fix": "只让 ParallelLMHead 跨 DP×TP 分片（embed_tokens 留 TP），并开 TPU_DP_VOCAB_PARALLEL_LM_HEAD_ONLY；配 TPU_GREEDY_TOP_TOKENS 与 VLLM_TPU_FUSED_DRAFT_LOOP。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/vllm-project/vllm-torchtpu/pull/4721",
+      "status": "已验证"
+    },
+    {
+      "line": "nvidia",
+      "family": "draft",
+      "name": "SpecForge · DFlash2 草稿骨干单遍 delayed-scale FP8（GB300 端到端 3.04x–3.22x）",
+      "mechanism": "为 DFlash2 草稿骨干（GQAAttention、DenseFFN、target 特征融合）加显式 opt-in 的 model.fp8_backbone: bool = False 模式，走单遍 delayed-scale FP8 GEMM：_delayed_quant_t_fp8_kernel（128×128 tile，int64 偏移，64 桶 tl.atomic_max 收集 amax）一次 HBM 遍历完成量化+转置并按 16 行补齐；delayed_fp8_multi_linear 对 (q,k,v) 与 (gate,up) 共享输入只量化一次；fused_swiglu_down_fp8 直接算 silu(gate)*up 并写出 FP8 (xq,xqt)，不落中间 BF16；无输入梯度时跳过 wqt/dX GEMM；DelayedFP8Weight 按 (weight._version, data_ptr) 缓存 FP8 副本。scale 更新用一次 all_reduce(MAX) 汇聚到全部 DP rank，池化最大值置 max/448，非有限值抛 FloatingPointError，scale 存训练状态而非草稿权重。",
+      "engine": "SpecForge（DFlash2 训练/导出栈）",
+      "versions": "sgl-project/SpecForge main（PR 1294，merged 2026-12-15T22:13:26Z，DFlash2 GB300 优化栈第 3 部分，叠在 #1293 上）；GB300",
+      "config": "Qwen3.8-27B DFlash2，L=8192，512×8，V=248,320；B=2/4/8 micro-batch；Stock Eager / Stock C++-RMS / Full Stack（+fp8 / +nvfp4_fwd / +PTX nvfp4 head）对照",
+      "gain": "单卡 GB300 端到端（相对 Stock Eager）：Stock Eager (B=2) 10.33（1.00x）→ Stock C++-RMS 11.81（1.14x）→ Full Stack + fp8 head (B=8) 31.43（3.04x，相对 C++-RMS 2.66x）→ +nvfp4_fwd head 31.68（3.07x / 2.68x）→ +PTX nvfp4 head 32.49（3.15x / 2.75x）。双卡 DDP：Stock Eager 20.02 → Full Stack + fp8 62.18（3.11x / 2.75x，98.9% 扩展效率）；+nvfp4_fwd 64.53（3.22x / 2.85x）。",
+      "cost": "只优化草稿骨干投影（不是 target），要自己开 model.fp8_backbone；scale 用 delayed 更新（每个 optimizer step 一次 all_reduce(MAX)），非有限最大值直接抛错；未开时 runner 不做任何额外工作。",
+      "pitfalls": {
+        "hit": "把 delayed-scale FP8 的 amax 只在本 rank 统计，多卡训练出的 scale 与单卡不一致（各 rank 看到不同激活分布）。",
+        "fix": "每个 optimizer step 用一次 all_reduce(MAX) 汇聚各 rank 局部最大值再更新 scale，并把 scale 与 initialized 标志存进训练状态、评估时 snapshot/restore。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/sgl-project/SpecForge/pull/1294",
+      "status": "实验性"
+    },
+    {
+      "line": "nvidia",
+      "family": "other",
+      "name": "NeMo Automodel · Qwen4 MTP 头训练 + packed 行文档 ID 输入（MTP logits KL 2.6e-11）",
+      "mechanism": "Qwen4 checkpoint 带两个头：trunk 在 B 预测 C，MTP 头在 B 取 trunk 状态 + C 的 embedding 预测 D，本 PR 打通 MTP 头训练；同时让模型既吃 seq_lens（THD 打包）也吃逐 token 的文档 ID（_packed_seq_ids，batched 格式与 NEAT 打包、VLM 图文打包默认格式），在模型入口（CP 下的 batch sharder）统一换算成 cu_seqlens；MTP loss 会屏蔽跨文档的目标 token；修掉 pp_size=2 时 GatedDeltaNet kernel 库按张量 identity 缓存导致的首个 backward 就 abort 的问题。",
+      "engine": "NeMo Automodel（训练）",
+      "versions": "NVIDIA-NeMo/Automodel main（PR 5214，merged 2026-12-16T03:59:26Z）；8×H100 80GB（单节点）",
+      "config": "新配方 examples/llm_finetune/qwen/qwen4_35b_a3b_hellaswag_ep8_mtp.yaml（1 节点 8×H100、EP8、仅权重 checkpoint）；Qwen/Qwen4-35B-A3B，BF16（FP32 对照关 TF32）",
+      "gain": "正确性（不是加速）：CP packed 下 CP2/CP8 对 CP1（FP32）MTP logits KL 2.6e-11、MTP loss 梯度范数差 ≤1.4e-5，589 个参数无一偏差 >1e-2（错误做法『取上一 chunk 内位置』的 KL 是 0.88）；PP2×EP4 对 PP1×EP8 前三步 padded 3.386/3.450/3.863 vs 3.400/3.463/3.851、packed 2.605/2.641/2.765 vs 2.599/2.641/2.765；图文 padded 输入对 Transformers FP32 的 KL 3e-11（图行 1.7e-9）。配方实测：100 步、step0 训练 loss 3.433、step99 验证 loss 2.289、峰值 68.8 GiB、554 tokens/s。",
+      "cost": "MTP 头增加显存与算力（配方为 weights-only checkpoint，因全参数训练的 optimizer state 在单节点放不下）；需按打包格式选 seq_lens 或文档 ID，别混用。",
+      "pitfalls": {
+        "hit": "packed 配方用 pp_size=2 时首个 backward 直接 abort（有/无 MTP 头都复现），根因是 GatedDeltaNet kernel 库按张量 identity 缓存、micro-batch 2 覆盖了 micro-batch 1 的条目。",
+        "fix": "修掉按 identity 的缓存（改成按 shape/位置语义）；另外 MTP loss 必须屏蔽跨文档目标 token，packed 下否则学错。"
+      },
+      "evidence": "A",
+      "url": "https://github.com/NVIDIA-NeMo/Automodel/pull/5214",
+      "status": "实验性"
+    },
+    {
+      "line": "nvidia",
+      "family": "other",
+      "name": "zstep（非官方）· SM120 Qwen4 MTP 默认 max_spec_batch_size=2（8×RTX 5090 吞吐 +13.5%~+32.5%）",
+      "mechanism": "SM120 上 Qwen3.8-Flash-Next 的 MTP 草稿批过大时 verify 行数越过 b12x direct_micro 的 M≤8 硬限，落到 dynamic MoE（61.5 µs vs 23.2 µs）。做法：Qwen4 MTP 在 SM120/CUDA 后端默认 default_max_spec_batch = 2（Ascend/SAIL 不封顶，显式 --max-spec-batch-size 0 仍生效）；新增自适应投机 scratch 池，num_cached_recurrent_slots = num_recurrent_checkpoints + spec_scratch_seq_capacity × spec_slots_per_seq，把 verify_buckets 从 [1,2,4,8,10,12,16] 剪到 [1,2]、mtp_batch_tail_graphs 剪到 [2]；在 CUDA-Graph verify、eager verify 与两条 rollback 分支加 fail-closed 的 [Spec-Scratch-01] 容量守卫。",
+      "engine": "zstep（自研 Rust+Python 推理栈，非官方）",
+      "versions": "EeroEternal/zstep（PR 305，merged 2026-12-16T02:18:35Z）；8×RTX 5090 (SM120)；Qwen3.8-Flash-Next",
+      "config": "in=512, out=128, --seed 42；AB/BA 测量（mtp3_cap2 对 mtp3_static 与 base_A/B）；pytest worker/tests/test_sm120_hier2s_and_audit.py + test_env_config.py：46 passed in 3.14s",
+      "gain": "Output TPS / Mean TPOT / Mean TTFT：c=1 214.19 tok/s / 3.70 ms / 126.6 ms（与 mtp3_static 215.55/3.72 相当，比 BASE 172.0/4.94 快 24.5%）；c=8 622.06 / 7.82 ms / 650.4 ms（比 mtp3_static 533.75/11.35 快 16.5%）；c=16 869.94 / 12.59 ms / 745.7 ms（+13.5%）；c=32 1289.89 / 18.08 ms / 864.7 ms（+32.5%，与 BASE 1275–1280 持平或略高）。显存：max_seqs=64、cap=2、K=3 时 recurrent scratch 从 192 槽降到 6 槽，少约 186 个 ~18 MiB 的 GDN scratch 槽 ≈ 每卡 ~3.2 GiB，数值不变。",
+      "cost": "非官方仓（本条只作压测参考，不作上线依据）；cap=2 会限制投机批大小，高并发收益受限；e2e 8 卡显存实测缺口：8×5090 主机上服务容器在 e2e 启动时重启，Wave-32 后显存下降（预期 ~27.4 → ~24.2 GiB/卡）未在真机复测。",
+      "pitfalls": {
+        "hit": "SM120 上把 MTP 投机批开大（cap=4 → 16 verify 行）越过 direct_micro 的 M≤8 硬限，verify 掉进 dynamic MoE，单步从 23.2 µs 变 61.5 µs。",
+        "fix": "按 verify 行数反推上限（cap × (K+1) ≤ 8）并用 [Spec-Scratch-01] fail-closed 守卫兜住容量不匹配；把 verify_buckets 与 batch-tail 图桶剪到最小覆盖集。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/EeroEternal/zstep/pull/305",
+      "status": "仅压测"
+    },
+    {
+      "line": "nvidia",
+      "family": "other",
+      "name": "zstep（非官方）· 海光 DCU BW1000_H 上 Qwen4 的自适应 MTP-1/2/3（TP8 吞吐 1.52x–1.66x）",
+      "mechanism": "在 8×BW1000_H（gfx936, DTK 26.10）上给 Qwen4-35B-A3B（BF16）加 HIPGraph 化的自适应 MTP 草稿器 Qwen4DcuMtpDrafter + 3 个 Wave64 HIP kernel（gemma RMSNorm 8192 bf16、MTP fuse residual bf16、copy slot idx k tail bf16）与共享 recurrent rollback 池（speculative_scratch_slot）；同时给混合 APC 做逐行 save_slot_ids 检查点保存与向量化 GPU 恢复（GDN/Conv/PLE/QSA-tail 五类 recurrent 状态），能力开关只对 dcu 上的 qwen4_moe 打开 supports_apc=True 与 supports_spec_methods=(\"none\",\"mtp\")（greedy verify，allow_stochastic_verify=False），qwen3_5 在 dcu 仍 fail-stop。",
+      "engine": "zstep（非官方）+ Hygon DCU",
+      "versions": "EeroEternal/zstep（PR 309，merged 2026-12-16T04:48:49Z）；8×BW1000_H (gfx936, DTK 26.10)；Qwen/Qwen4-35B-A3B BF16 TP8",
+      "config": "worker sweep（TP=8）与 zs-server HTTP/SSE 端到端（2-rep，唯一 prompt）；MTP-3 cap=8 + APC；CI ./scripts/ci_linux.sh --local --quiet 全过（含 11 个 DCU 测试与 39 个 zs-server CLI 测试）",
+      "gain": "worker sweep：c=1 math 122.88 → 199.41 tok/s（1.62x，acc=3.00，64/64）；c=1 code 125.44 → 190.36 tok/s（1.52x，64/64）；c=8 601.14 → 1,000.16 tok/s（1.66x）。端到端 HTTP：in128_c1 135.07 → 173.72 tok/s（+28.6%，TPOT 6.57 → 4.85 ms）；in512_c8 490.37 → 570.30 tok/s（+16.3%，TPOT 11.62 → 8.41 ms）；c=16/32/64 自动旁路（-0.6%~-2.0%）。混合 APC recurrent 状态恢复与未缓存 chunked prefill 逐位一致（max diff 0.0，故意污染目标槽后仍一致），24/24 greedy parity，TTFT 加速 7.10x–12.29x（SparseQSA_2560+64：371.52 → 34.69 ms）。40 层 decode 图时间线：M=1 6.512 ms → M=4 9.537 → M=8 10.808 → M=32 12.794 → M=64 15.229 ms。",
+      "cost": "MTP-3（cap=8）每卡额外 +0.775 GiB HBM；只支持 greedy verify（allow_stochastic_verify=False）；仅 qwen4_moe on dcu 打开能力，qwen3_5 在 dcu 保持 fail-stop；非官方仓，仅作压测参考。",
+      "pitfalls": {
+        "hit": "在海光 DCU 上直接开 qwen3_5 的投机解码，能力表里 supports_spec_methods 只有 none，配置会被 fail-stop 拒绝。",
+        "fix": "按能力表逐型号打开（本例只给 dcu 的 qwen4_moe 开 mtp + APC），并在高并发（c>8）让调度器自动旁路 MTP，避免小 batch 收益被放大成回退。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/EeroEternal/zstep/pull/309",
+      "status": "仅压测"
+    },
+    {
+      "line": "nvidia",
+      "family": "other",
+      "name": "zstep（非官方）· 修 MTP 跨 KV 页 dummy_page 写竞争与异步 H2D 暂存覆盖竞争",
+      "mechanism": "针对 #309 的两条正确性问题做硬化：①Rust 调度侧 mixed-step decode 与最后一个 prefill chunk 的 stage_prefill_row 额外预留 +num_speculative_tokens 的 lookahead KV 页（钳到 max_req_len 与 max_ctx），Python 侧再加 torch-free 的 clamp_mtp_avail_k() 作为纵深防御；②把单一 pinned CPU staging buffer 换成 8 槽 HIP-event 守护的暂存环（AsyncH2DRingTracker，管 tokens/positions/vis_lens/slots/step_positions/step_vis_lens），避免异步 H2D 还没取走就被下一次覆盖。另加 7 场景 GPU 正确性回归套件。",
+      "engine": "zstep（非官方）+ Hygon DCU",
+      "versions": "EeroEternal/zstep（PR 311，merged 2026-12-16T05:44:39Z）；8×BW1000_H (gfx936, DTK 26.10)；PyTorch 2.11.0+hip7.2；Qwen4-35B-A3B BF16 TP8",
+      "config": "pytest -vv -s worker/tests/phase3/test_dcu_qwen4_phase3_gpu.py：1 passed in 78.31s（8 rank 全过）；另有 clamp_mtp_avail_k 与 AsyncH2DRingTracker 的纯 Python CPU 单测进每次 CI",
+      "gain": "无加速数字（正确性修复）。可验证结果：7 场景全过——①MTP KV 跨页边界（15/16/17/31/32/511/512/513）与未分配 page-32 的 dummy_page 钳位（k_cache[dummy_page]==v_cache[dummy_page]==0.0）；②accept_count=1..4 的 MTP rollback 对五类 recurrent 状态（conv_states、ssm_states、ple_tok_hist、ple_conv_state、idx_k_tails）逐位 0.0 差异且与 M=1 参考一致；③c=8 MTP → c=9 旁路 → c=8 恢复的并发切换；④APC + MTP-3 组合（同 256-token prefix 恢复到两个不同后缀）；⑤混合 prefill batch；⑥8 槽 pinned H2D 环回绕（12 路并发回绕两轮，重复运行草稿 token 100% 一致）；⑦退出后立即复用槽位（五类状态归零 + 草稿 token 与干净基线一致）。",
+      "cost": "lookahead 页预留增加 KV 预留量；8 槽暂存环增加少量主机内存；非官方仓，仅作压测参考。",
+      "pitfalls": {
+        "hit": "MTP 尾部步（1..K-1）写到还没分配的 KV 页（dummy_page），以及异步 H2D 还没拷走 pinned 暂存区就被下一轮覆盖，两类竞争都不会立刻报错，只在特定页号/时序下污染状态。",
+        "fix": "调度侧按 num_speculative_tokens 预留 lookahead 页并 clamp_mtp_avail_k，暂存区改 8 槽 event 守护环；把跨页边界、并发切换、环回绕、槽位立即复用列成固定回归场景。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/EeroEternal/zstep/pull/311",
+      "status": "仅压测"
+    },
+    {
+      "line": "nvidia",
+      "family": "other",
+      "name": "zstep（非官方）· 修 APC 的 Belady 反转（MRU 淘汰）并加 recency-aware 淘汰策略",
+      "mechanism": "长期多 agent 场景下 APC 热缓存退化，根因是 ReturnGapEstimator.expected_remaining_ms(age_ms) 用 (prior_gap_ms - 0.5*tau).max(0.25*prior_gap_ms)，让期望剩余等待随空闲时长下降，把 belady_eviction_key 反转成 MRU 淘汰。修法：改成单调有限寿命模型（prior_rem = prior_gap_ms + tau），并统一四级淘汰契约（未跟踪普通 < 启发式软钉 < 显式 BranchAcquire 的 Belady < 显式 PinRoot）；新增 PrefixEvictionPolicy（lru | recency-soft-pin | legacy-soft-pin，--apc-eviction-policy，默认 lru）；新增 /metrics 淘汰遥测（apc_evicted_unhit_leaves_total、apc_evicted_reused_leaves_total、apc_evicted_soft_pinned_total）；MTP 侧把 max_kv_len = int(positions[-1]) + 1 透传给 paged_qsa_prefill_varlen_gated。",
+      "engine": "zstep（非官方）",
+      "versions": "EeroEternal/zstep（PR 313，merged 2026-12-16T07:09:51Z）；8×RTX 5090；Qwen3.8-Flash-Next-NVFP4，256K 上下文，20K KV pages，node=1024，MTP-3",
+      "config": "受控消融：6 配置 × 5 阶段 + 4 boot 对称 ABBA（Wave 36A，docs/benchmarks/sm120_5090_qwen38_wave36a_apc_eviction_ablation.json）",
+      "gain": "Phase 2（4×74K 压力 + 中链 fork 一致性）：热活跃尾 1/4 → 4/4（73,728/73,976 cached），未命中叶子淘汰 145 → 8（-94.5%），双 passkey 与 fork-vs-cold 100% 精确一致。Phase 3A/3B（共享热点 c=4，with_tools=false）：未命中叶子淘汰 31/21 → 0/0，重算次数 -51.1%（17,091 → 8,359），P3A 吞吐 218.06 → 252.09 tok/s（+15.6%），TPOT 8.87 → 7.81 ms，Warm TTFT 1,217 → 850 ms。Phase 4（agent20 c=4）：重算 -60.5%（99,471 → 39,337），吞吐 190.33 → 209.71（+10.2%），TPOT 12.06 → 10.65 ms，TTTC 80.70 → 73.25 s，Warm p95 2,199 → 1,682 ms。Phase 5 同 tag 4 boot ABBA：重算 9,424.7 vs 9,425.2，TTTC 16.840 vs 16.758 s（-0.49%），吞吐 228.25 vs 229.31（+0.46%），Warm TTFT 1,138.0 vs 1,108.8 ms（-2.56%）。显存 29,154 → 29,216 MiB/卡，triton_recompilations_total = 0。",
+      "cost": "默认改 lru 策略会改变既有 APC 行为；legacy-soft-pin 与 recency-soft-pin 仍可选；MTP max_kv_len 透传影响 QSA prefill 的 1D-view 工作区；非官方仓，仅作压测参考。",
+      "pitfalls": {
+        "hit": "把 Belady 淘汰键按『剩余等待随空闲变长』来估，结果期望剩余时间反而随空闲时长下降，淘汰退化成 MRU，热缓存越热越被优先淘汰。",
+        "fix": "改成单调模型 prior_rem = prior_gap_ms + tau，并用四级淘汰契约区分未跟踪/软钉/Belady/PinRoot；同时上报 apc_evicted_unhit_leaves_total 观察是否还在误淘汰。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/EeroEternal/zstep/pull/313",
+      "status": "仅压测"
+    },
+    {
+      "line": "nvidia",
+      "family": "other",
+      "name": "zstep（非官方）· DCU 侧 HBM 通道 swizzle MoE 与 16-block GDN verify（MTP-3 verify +6.0%~+6.3%）",
+      "mechanism": "Phase-5 无损 BF16 优化：①用 4-wave Wave64 __shfl_up warp-scan 替掉 thread-0 串行的 256-expert 前缀和（0.37 → 0.24 ms），并用纯 eid swizzling（n_blk_idx = (blockIdx.y + eid) % n_blocks）消除并发 CU 上的 HBM 通道 camping（256/512 KiB、1 MiB 二次幂），fc2 用 dim3(max_tiles,8) 的 256 列软件流水 N-slice；②新增 2-barrier 双缓冲 HSW 2-shot AllReduce kernel（64 KiB < bytes ≤ 384 KiB，固定 32 block，arena [14.0,15.5) MiB，barrier channel 256..287），保留逐块 [blk_start, blk_end) 分区（80 次未同步异步调用 0.0 逐位差）；③新增 dcu_qwen35_gdn_prefill_reg_splitv_kernel（grid = (n_v_heads*16, num_seqs)，num_seqs ≤ 16，2 V-row/wave，零 spill，recurrence 与 save_slot_ids 检查点逐位一致）。",
+      "engine": "zstep（非官方）+ Hygon DCU",
+      "versions": "EeroEternal/zstep（PR 314，merged 2026-12-16T12:18:00Z）；8×BW1000_H (gfx936, DTK 26.10)；Qwen4-35B-A3B BF16，TP8 与 TP4×2",
+      "config": "40 层 HIPGraph MoE microbenchmark；80× HSW 2-shot HIPGraph（8 卡）；full 8-GPU real MTP-3 verify HIPGraphs（is_decode=False, ctx=512）；端到端 HTTP（avg_in 严格 = 128/512/2560，chunk=16384，max_seqs=128）",
+      "gain": "MoE（40 层图）：TP8 M=24 6.240 → 5.283 ms（1.18x）、M=32 7.434 → 6.389（1.16x）、M=64 9.817 → 8.155（1.20x，fc2 3.777 → 2.306 ms 即 1.64x）；TP4 M=24 18.348 → 10.394（1.77x）、M=32 22.180 → 12.209（1.82x）、M=64 33.397 → 15.990（2.09x，fc2 16.561 → 4.707 ms 即 3.52x）。HSW 2-shot：M=32 1.509 → 1.311 ms（1.15x）、M=64 1.873 → 1.517（1.23x）。MTP-3 verify 图：M4 8.821 → 8.324 ms（+6.0%）、M8 9.650 → 9.159、M16 11.138 → 10.712、M24 12.085 → 11.364（+6.3%）、M32 12.174 → 11.647；decode 图 M1..M16 零回退（5.973/8.103/8.919/10.453 ms），M32 11.695 → 11.294、M64 14.070 → 13.705。端到端：TP4×2 in512_o128 的 c16 1,058.30 tok/s（P99 14.01 ms）、c32 1,592.38、c64 2,522.12（P99 22.03 ms）、c128 3,511.44（P99 38.66 ms）、c256 4,255.10 tok/s；TP8 MTP-3 cap=4 在 in128_c1 达 234.86 tok/s（TPOT 3.92 ms）、cap=8+APC 在 in512_c8 达 679.77 tok/s；同 prompt 下 TP8 MTP-3 cap=8+APC 在 c=1..4 提升 +4.2%..+9.7%，TP4×2 在 c=64..256 提升 +3.3%..+6.1%。",
+      "cost": "被剪掉的负向尝试：1-barrier 融合 HSW 1-Shot + mHC Combine + GroupedRMSNorm（1.24–1.46x 回退）与独立 1-barrier DB 1-shot（1.07–1.29x 回退）；边界路由在 16K 行时共享项比 overlap-aware 基线慢（2206 vs 1782 µs），需重测收窄行数；非官方仓，仅作压测参考。",
+      "pitfalls": {
+        "hit": "MoE 专家前缀和用 thread-0 串行做，256 专家时单线程 0.37 ms；同时并发 CU 都在访问 256/512 KiB、1 MiB 这类二次幂地址造成 HBM 通道 camping。",
+        "fix": "换 4-wave Wave64 warp-scan，并用纯 eid swizzling 打散通道占用；融合 AllReduce 要 2-barrier 双缓冲版本，1-barrier 融合方案实测是回退要剪掉。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/EeroEternal/zstep/pull/314",
+      "status": "仅压测"
+    },
+    {
       "line": "ascend",
       "family": "other",
       "name": "vllm-ascend · 通用配置与 16 token 硬上限",
@@ -5670,8 +6192,206 @@
       "evidence": "B",
       "url": "https://github.com/sgl-project/sglang/pull/49271",
       "status": "实验性"
+    },
+    {
+      "line": "ascend",
+      "family": "other",
+      "name": "vLLM-Ascend · Entropy Verify 与 Block Verification 可同时开（接受率 +2.199pp、吞吐 -11.30%）",
+      "mechanism": "MRV2 下同时开 Entropy Verify 与 Block Verification 原本直接 ValueError（MRV1 允许）。改法：共享 MRV2 rejection sampler，对每个候选前缀用 target 分布在该前缀最后位置的熵调接受阈值，标准验证与块验证共用 _compute_entropy_threshold Triton helper；两特性同开时前缀通过条件为 h > 0 且 threshold * u <= h（h 是原始块接受概率、u 是原始均匀随机数，正概率检查避免乘积下溢成 0）；保留上游累积概率比、residual mass、随机抽样与按前缀缩放的 recovery；greedy 请求行为不变；不加配置项，posterior_alpha=0 可跳过熵扫描。",
+      "engine": "vLLM-Ascend (MRV2)",
+      "versions": "vllm-project/vllm-ascend main（PR 26283，merged 2026-12-16T09:12Z）；vLLM 0.34.0+empty（commit 62d4bc3c）；CANN 9.3.0.P253；torch-npu 2.13.0.post1；Triton-Ascend 3.6.0.post2；8×Ascend950DT_9582（A5）",
+      "config": "speculative_config={method:\"mtp\", num_speculative_tokens:3, rejection_sample_method:\"block\"} + additional_config 的 rejection_sampler_config.enable_entropy_verify=true；20 个 CPU 测试、44 个 NPU 算子用例（35 PR + 9 nightly）、20 个 chat smoke 请求",
+      "gain": "50 题对比（Standard/Off → Standard/On，Block/Off → Block/On）：Standard 接受率 50.892% → 54.657%（+2.199pp）、平均接受长度 2.036 → 2.186、吞吐 1106.55 → 1211.74；Block 接受率 51.371% → 53.570%（+2.199pp）、AL 2.055 → 2.143、吞吐 1208.37 → 1071.80（-11.30%）。",
+      "cost": "开熵验证带来额外 Triton 熵扫描（首次组合可能触发 JIT 编译）；本 PR 测得 Block 模式吞吐 -11.30%，与 v0.34.0 cherry-pick 版本测得的 +12.53% 方向相反，说明该吞吐差在小样本内波动大，不宜按单次数字定论。",
+      "pitfalls": {
+        "hit": "在 MRV2 上同时配 Entropy Verify 与 Block Verification，服务启动即 ValueError（MRV1 允许的组合在 MRV2 被拒）。",
+        "fix": "用 vLLM-Ascend PR 26283（main）或 26287（v0.34.0 cherry-pick）；两特性同开时前缀通过条件是 h > 0 且 threshold * u <= h，别自己复刻阈值逻辑。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/26283",
+      "status": "已验证"
+    },
+    {
+      "line": "ascend",
+      "family": "other",
+      "name": "vLLM-Ascend · Entropy Verify + Block Verification 的 v0.34.0 cherry-pick（接受率 +1.106pp、吞吐 +12.53%）",
+      "mechanism": "把 #26283（commit 4661a8110）cherry-pick 到 releases/v0.34.0，使 v0.34.0 上也能同时开 Entropy Verify 与 Block Verification（speculative_config.rejection_sample_method=\"block\" 与 additional_config.rejection_sampler_config.enable_entropy_verify=true 可共存；熵验证默认关，开启会改变采样分布）。",
+      "engine": "vLLM-Ascend (MRV2, v0.34.0 分支)",
+      "versions": "vllm-project/vllm-ascend（PR 26287，merged 2026-12-16T06:16Z）；vLLM 0.34.0+empty（62d4bc3c）；CANN 9.3.0.P253；torch-npu 2.13.0.post1；Triton-Ascend 3.6.0.post2；8×Ascend950DT_9582（A5）",
+      "config": "同 26283 的 speculative_config / additional_config 组合；16 个 CPU 测试、44 个 NPU 算子用例",
+      "gain": "50 题对比：Standard/Off 48/50（96%）、接受率 51.536%、AL 2.061、吞吐 1259.63；Standard/On 49/50（98%）、54.381%、2.175、1102.22；Block/Off 49/50（98%）、51.515%、2.061、1124.32；Block/On 49/50（98%）、52.621%、2.105、1265.15。相对各自 Off：Standard 接受率 +2.845pp、AL +0.114、吞吐 -12.49%；Block 接受率 +1.106pp、AL +0.044、吞吐 +12.53%。",
+      "cost": "与 main 版 26283 的吞吐方向相反（+12.53% vs -11.30%），说明吞吐结论需复测；开启熵验证会改变采样分布。",
+      "pitfalls": {
+        "hit": "把 26283（main）与 26287（v0.34.0 cherry-pick）两次测到的吞吐差（-11.30% 与 +12.53%）当成版本差异。",
+        "fix": "两版都只有 50 题、一次测量，吞吐差异属于小样本波动；用接受率与 AL 这类低方差指标判断熵验证的收益。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/26287",
+      "status": "已验证"
+    },
+    {
+      "line": "ascend",
+      "family": "other",
+      "name": "vLLM-Ascend · target-dependent AR 支持上游 fused draft decode 图（吞吐 ±0.21%）",
+      "mechanism": "MRV2 的 AscendTargetDependentARSpeculator 与 AutoRegressiveAclGraphManager 原本总走昇腾自研合并的 _multi_step_decode 图路径；改为按能力判定：supports_decode_metadata_update = True 时委托上游 _fused_multi_step_decode / SpeculatorCudaGraphManager 做 capture/replay，并跳过主机侧 _update_decode_attn_metadata 与 FIA 参数更新；False（GQA、MLA、SFA）保持原合并路径与 UpdatableGraph replay 不变。对应上游 vllm-project/vllm#46849 与 #60989。",
+      "engine": "vLLM-Ascend (MRV2)",
+      "versions": "vllm-project/vllm-ascend main（PR 26358，merged 2026-12-16T14:47Z）；vLLM-Ascend 父提交 956ebbde60 vs 本 PR 639609bd90；2×Ascend A5 NPU；Qwen3-8B + Eagle3",
+      "config": "BF16，TP=2、PCP=DCP=1、K=3、FULL_DECODE_ONLY；AISBench streaming 同 300 道 GSM8K、greedy、每请求 1024 输出 token；1800 请求全成功、1,843,200 token",
+      "gain": "全局输出吞吐 A/B 差 ≤0.21%，平均请求 TPOT 不变。分并发：c=1 361.72 → 362.17 tok/s（+0.13%），AL 2.7/2.7；c=8 2,248.90 → 2,247.54（-0.06%），3.5/3.5；c=16 3,592.55 → 3,599.92（+0.21%），4.3/4.3。分位置接受率（位置 1/2/3）：c=1 两臂均 73.10%/53.92%/36.61%；c=8 均 73.25%/53.86%/36.57%；c=16 A 73.02%/53.48%/36.38% vs B 73.51%/54.24%/37.08%。在线 smoke（TP=1、PCP=2、K=3）接受率 76.67%（23/30）。",
+      "cost": "无吞吐收益（目标是复用上游图机制、降低维护分叉）；GQA/MLA/SFA 仍走自研合并路径。",
+      "pitfalls": {
+        "hit": "以为切到上游 fused 图路径会顺带提速。",
+        "fix": "本 PR 的定位是架构对齐（≤0.21% 差异属噪声）；判断收益要看是否消除了自研/上游两套图逻辑，而不是看吞吐。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/26358",
+      "status": "实验性"
+    },
+    {
+      "line": "ascend",
+      "family": "other",
+      "name": "vLLM-Ascend · DFlash/DSpark P/D 分离支持 prefill_context_kv_only（A3 P 侧吞吐 2.24x）",
+      "mechanism": "P/D 分离投机解码中 Prefill 只算一次 Context KV 并传给 Decode；不开 prefill_context_kv_only 时 Prefill 仍要加载 decode-only 草稿权重（o_proj、MLP、draft decoder 层）。本 PR 为昇腾 MRV2 支持上游 vLLM 的 speculative_config.prefill_context_kv_only（对齐 pinned vllm-main-verified 9d86a6a39254f81fc16a0d45b6c1c4c6162f9d27），同时保留 release pin（v0.34.0 / 62d4bc3c）上关闭该选项的原路径；Context-KV-only prefill 可排 num_reqs × num_query_per_req > max_num_tokens，Triton kernel 与 host launcher 做 clamp。",
+      "engine": "vLLM-Ascend (MRV2, P/D 分离)",
+      "versions": "vllm-project/vllm-ascend main（PR 22892，merged 2026-12-16T14:56Z）；pinned vllm-main-verified 9d86a6a39254f81fc16a0d45b6c1c4c6162f9d27；release pin v0.34.0 / 62d4bc3c；Atlas A3 16-Die 与 Atlas A2 2-Die",
+      "config": "A3 1P1D：DeepSeek-V4.1-Flash W4A8 + DSpark K=5，MRV2，FULL_DECODE_ONLY，max_model_len=139,264；A2 1P1D：Qwen3-8B + DSpark（另有 Qwen3-4B-DFlash）；vllm bench serve --dataset-name prefix_repetition（20 prefix × 117,964 token，suffix 13,108，输出 100，c=16，--enable-prefix-caching）",
+      "gain": "A3：P 侧启动释放 3.77 GiB/die（8 个 P die 共 30.16 GiB），可用 KV 7.76 → 11.58 GiB/die（+49.1%）（15,407 → 22,976 blocks，1.97M → 2.94M token），D 侧不变（3.71 GiB）；prefix_repetition 输出吞吐 22.05 → 49.42 tok/s（+124.1%，2.24x），TTFT p50 64.20 → 28.91 s（-55.0%），100/100 完成 0 ERROR；非 APC 计算受限基线（128k in/100 out，c=1/2/4/8/16/32）吞吐 +2.24%/-0.06%/+1.48%/+0.85%/+0.23%/-0.03%；evalscope C-Eval 100 自然停止 93/100 → 94/100（+1.0 pp）。A2：P 侧释放草稿权重 1.94 GiB（17.46 → 15.52 GiB），可用 KV 33.11 → 35.05 GiB（+5.86%），8/8 greedy prompt SHA-256 完全一致，C-Eval 74.0% vs 74.0%；bench 1k/1k c=1/2/4/8 的 TTFT -0.6%~-10.9%、中位 TPOT -3.5%~-37.0%、吞吐 +1.74%/+1.18%/-6.38%/+0.93%（c=4 随机 prompt 接受长度波动 4.573 vs 3.861）。",
+      "cost": "仅在 P/D 分离 + 草稿权重较大的组合下收益明显（A3 释放 30 GiB 总量，A2 仅 1.94 GiB/die）；非 APC 场景收益接近 0（±2%）；A2 c=4 出现 -6.38% 吞吐回退（接受长度波动）。",
+      "pitfalls": {
+        "hit": "把 prefix_repetition 的 2.24x 当成普遍加速；该数字来自 APC 命中场景，纯计算受限负载只有 ±2% 变化，A2 上甚至出现 c=4 -6.38%。",
+        "fix": "按『APC 命中 vs 计算受限』『A3 vs A2』分开看，并把接受长度波动（4.573 vs 3.861）作为噪声标注。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/22892",
+      "status": "可上生产"
+    },
+    {
+      "line": "ascend",
+      "family": "other",
+      "name": "vLLM-Ascend · DSpark 稠密 MLP 复用 O-projection 的 local TP 分片",
+      "mechanism": "all-DP、TP=1 的 MoE target + Qwen3 系 DSpark draft 场景下，oproj_tensor_parallel_size=16 已把 draft attention 输出投影分片，但 draft 的稠密 gate/up/down 仍整份复制（因为 draft 层 ID 按 target 的 MoE 布局分类）。改法：让 Qwen3 DSpark adapter 的稠密 MLP 在权重分配/加载前自选布局，独立于 target 层索引规则（覆盖 Qwen3DSparkModel、Qwen3OmniDSparkModel，含 Kimi K3.1 用的 GQA draft）；复用既有 MLP all-gather / 列切 gate+up / 行切 down / reduce-scatter 实现，与 O-projection 分组一致；每个 DP owner 取回原 token 行；保留 draft DP 元数据同步与 active/idle/local K=0 owner 的 query-pass 判定；target MLP、shared expert 与显式 disable_tp 路由不变。",
+      "engine": "vLLM-Ascend (MRV2, DSpark)",
+      "versions": "vllm-project/vllm-ascend main（PR 26359，merged 2026-12-16T16:42Z）",
+      "config": "finegrained_tp_config={oproj_tensor_parallel_size:16, mlp_tensor_parallel_size:8} → draft O 投影与稠密 MLP 都 TP=16，target 稠密 MLP 保持 TP=8；O 投影为 0/1 时同时关闭 draft MLP 分片；构造标记用 ContextVar（嵌套安全、finally 复位）",
+      "gain": "无端到端加速数字（PR 内 81 ms profiling 是上下文而非基准结果）。作用是消掉 draft 稠密 MLP 的权重复制，为后续按 TP 分片铺路；机制上与 O-projection 的分组一致。",
+      "cost": "5 个 draft MLP 每次 forward 多 5 次 all-gather + 5 次 reduce-scatter（本 PR 未给出净收益数字）；构造期用 ContextVar 打标记，异常路径必须 finally 复位否则污染同进程其它模型构造。",
+      "pitfalls": {
+        "hit": "以为给 O-projection 配了 16 路 TP，draft 的稠密 MLP 也自动被切分——实际上 draft 层 ID 按 target 的 MoE 布局分类，稠密 MLP 仍整份复制。",
+        "fix": "让 DSpark adapter 的稠密 MLP 在权重分配前自选布局（不依赖 target 层索引），并用 ContextVar 标记避免嵌套构造串扰。"
+      },
+      "evidence": "A",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/26359",
+      "status": "实验性"
+    },
+    {
+      "line": "ascend",
+      "family": "other",
+      "name": "vLLM-Ascend · 关图时丢掉空闲 MTP uniform DP hint（修 AssertionError 与 HTTP 500）",
+      "mechanism": "空闲 DP rank 首个请求报 `AssertionError: reusing a DP sync taken over a different batch`（dispatch_cg_and_sync_dp）：MTP2 时 target 排一个 3 token dummy query，TP2 对齐把输入 pad 到 4 行，vLLM 0.35.0 的 drafter 会重建 4 行 dummy。#24207 已在自适应验证或显式 eager drafter 情况下丢弃该 hint，本 PR 把同一 guard 扩展到 cudagraph_mode=NONE（即使 speculative_config.enforce_eager 为 false，NONE 也会关图）；只影响传给 dummy draft 的那份拷贝。",
+      "engine": "vLLM-Ascend (MRV2)",
+      "versions": "vllm-project/vllm-ascend main（PR 26588，merged 2026-12-16T15:57Z）；base 95176f3b8；release pin vLLM 0.35.0（测试镜像 vllm 4cc0dd4cb95e7cbe783e2532778520cfda95b814）；verified main pin ebf0f0c00c（含 vllm-project/vllm#64878 = 89baea19a4）；#24741 是 backport 到 releases/v0.34.0 的对应项",
+      "config": "pytest -q tests/ut/worker/v2/test_speculator.py tests/ut/worker/test_mtp_pcp_speculator_v2.py：96 项全过（回归检查 draft dispatch 复用 DP vote 且保留 pad 后 token 数）；硬件 smoke：分离部署 Qwen3.8-Flash-Next W4A8C8、8×Ascend 950DT、每侧 TP2 DP2、MTP2、prefill NONE + decode FULL_DECODE_ONLY",
+      "gain": "无加速数字（修的是请求直接 500）。硬件 smoke：原实现该请求返回 HTTP 500，修复后正常返回；96 个单测覆盖 dispatch 复用 DP vote 与 pad 后 token 数。",
+      "cost": "仅影响关图路径（cudagraph_mode=NONE），开图路径行为不变；v0.34.0 需要另取 backport PR 24741。",
+      "pitfalls": {
+        "hit": "用 cudagraph_mode=NONE 跑 MTP（以为 enforce_eager=false 就不会走 dummy 路径），空闲 DP rank 的首个请求直接 500：AssertionError: reusing a DP sync taken over a different batch。",
+        "fix": "关图时同样丢弃给 dummy draft 的 uniform DP hint（#24207 的 guard 扩展到 NONE）；release 分支用 #24741 backport。"
+      },
+      "evidence": "A",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/26588",
+      "status": "已验证"
+    },
+    {
+      "line": "ascend",
+      "family": "other",
+      "name": "vLLM-Ascend · V2 图捕获后恢复保留的 KV block 0（DFlash2 吞吐 +172.85%）",
+      "mechanism": "MRV2 下 GDN 状态写入在图捕获或 dummy forward 期间会别名到保留的 attention block 0；滑窗注意力用该块存放被淘汰位置，被 mask 的 tile 仍可能读到 NaN，长输入上投机接受率急剧下降。改法：target 与可用 draft attention 组都复用 runner 的 kv_block_zeroer（无 attention 组的 speculator 贡献空集合），在三个点恢复：每次成功非 profile capture_model() 之后（含重捕获，JIT warmup 可先于 capture）、非 profiling 且非 active stream capture 的 _dummy_run() 之后（含 idle DP step 与 probe）、V2 wake_up() 里 KV 恢复之后（full 或 KV-only wake；weights-only wake 跳过）；GDN writer 未改，null-state 写保护留作后续。",
+      "engine": "vLLM-Ascend (MRV2)",
+      "versions": "vllm-project/vllm-ascend main（PR 25610，merged 2026-12-16T01:35Z）；对比 a1ca508ba vs baeb452f2；vLLM 9d86a6a39；Ascend A3，每实例 2 个逻辑 NPU，prefill/decode 同机；Qwen3.6-35B-A3B W8A8",
+      "config": "AISBench GSM8K，每请求 16,393–16,394 输入 token、1,024 输出 token，每轮 20 请求、并发 5，每项取两轮均值（DFlash2/DSpark 用首轮、DFlash/MTP 用配对重跑）",
+      "gain": "吞吐（改前 → 改后 | 变化；平均接受长度；接受率）：DFlash2-7 191.12 → 521.48 tok/s（+172.85%），1.2881 → 5.3695，4.12% → 62.42%；DSpark-7 202.49 → 397.08（+96.10%），2.0665 → 5.0788，15.24% → 58.27%；DFlash-7 329.57 → 363.53（+10.30%），4.8809 → 5.0629，55.44% → 58.04%；MTP-3 465.29 → 472.70（+1.59%），3.4640 → 3.4640，82.13% → 82.13%。",
+      "cost": "需要在图捕获、dummy run、KV wake-up 三处各加一次 block 0 恢复（有额外访存开销，MTP-3 场景 +1.59%）；GDN null-state 写保护未覆盖。",
+      "pitfalls": {
+        "hit": "长输入（1.6 万 token 以上）上投机接受率莫名暴跌（DFlash2 接受率 4.12%、AL 1.29），根因是图捕获期的 GDN 状态写入别名到保留的 attention block 0，被 mask 的 SWA tile 仍读到 NaN。",
+        "fix": "在 capture_model / _dummy_run / wake_up(KV) 之后用 kv_block_zeroer 恢复保留块 0；改前后的接受率与吞吐要成对给出（+172.85% 就是这么来的）。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/25610",
+      "status": "可上生产"
+    },
+    {
+      "line": "ascend",
+      "family": "other",
+      "name": "vLLM-Ascend · MiniMax M3 DSpark decode 复用本地 BF16 页（省一份草稿物理缓冲）",
+      "mechanism": "MiniMax M3 的 DSpark 滑窗层与对应 BF16 target 层用不同 block ID，给草稿再分配一份物理 buffer 会挤占可用 block 预算。改法：共享兼容的 BF16 backing tensor 但保留独立 table，草稿维持 4,096-token 窗口与 BF16 dtype（主 cache 为 INT8）；按 CP rank 计入本地 indexer 行，避免同一 backing 分配被重复计费；非 layerwise 的 MooncakeConnectorV2 consumer + direct pull 时在通用统一前先建两个组（即使通用 hybrid manager 关闭），producer 保持统一 table。",
+      "engine": "vLLM-Ascend (MRV2, DSpark)",
+      "versions": "vllm-project/vllm-ascend main（PR 25924，merged 2026-12-16T08:49Z）；commit ef2f9a7b43（vLLM 0.34.0）与 40b8214236",
+      "config": "前提条件：兼容的全注意力 backing 层、原生 INT8 稀疏支持、indexer CP>1、consumer 侧 PP1 与 KVPP1；不兼容布局 / 其它 connector / producer / layerwise 传输 / HiSparse 保持原路径",
+      "gain": "无加速数字（收益体现为可用块数变多）。可验证结果：定向 CPU 测试 70 passed 1 skipped（vLLM 0.34.0 / ef2f9a7b43）；与 #25923/#25926 合跑 1,258 passed 5 skipped（40b8214236）。",
+      "cost": "依赖若干前提（原生 INT8 稀疏支持、indexer CP>1、consumer 侧 PP1/KVPP1）；不满足时回退旧路径，行为分叉需维护。",
+      "pitfalls": {
+        "hit": "草稿与 target 的滑窗层 block ID 不同就以为必须各给一份物理 buffer，导致可用 block 预算被吃光。",
+        "fix": "共享兼容的 BF16 backing tensor 但保留独立 table，并按 CP rank 计入本地 indexer 行避免重复计费；前提不满足时明确回退。"
+      },
+      "evidence": "A",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/25924",
+      "status": "实验性"
+    },
+    {
+      "line": "ascend",
+      "family": "other",
+      "name": "vLLM-Ascend · Qwen4Exp RecoverSSM TileLang 绑定与启动预热（MTP1/MTP2 吞吐 +14.07%/+14.23%）",
+      "mechanism": "为 Qwen4Exp/Qwen4Moe 在 Ascend 950DT 上启用 MTP 解码期的 GDN 状态恢复：model_state 保留上游 recovery 生命周期，KV 初始化确定实际 cache 布局后调用 GDN 算子适配器；attention 负责 layer cache、Commit context、acceptance plan 与共享地址表，适配器负责后端选择与 JIT kernel，Commit descriptor 只含布局数据，warmup/Verify/Commit 解析同一套 per-device kernel；Mooncake 只传卷积历史与 checkpoint 状态，FP32 replay 保持本地；PLE 有独立 cache 布局，MTP draft 配置关闭恢复而不动 target。装了 TileLang 且硬件支持时 MTP1–3 对 BF16 输入用 TileLang Chunked Verify，否则走 Triton Recurrent；Commit 选择独立于 Verify（MTP1/2：BF16 用 TileLang Commit、FP32 用 Triton；MTP3 两种 dtype 都用 TileLang Commit）。",
+      "engine": "vLLM-Ascend (Qwen4Exp)",
+      "versions": "vllm-project/vllm-ascend main（PR 25161，merged 2026-12-16T02:14Z）；依赖 #25160（算子包，commit cceae38c37）；vLLM 5799338f25；Ascend 950DT；TileLang 0.1.15；CANN 9.3.0.P253；PyTorch 2.10.0+cpu；torch_npu 2.10.0.post7",
+      "config": "--use-replayssm 开启解码器侧恢复；每侧 DP2×TP2，Ascend 950DT，decode 52 GiB KV/卡，1024-token block，每 draft 数单独启动，16 请求 warmup + 1,000 请求 @ 并发 192（16,395 in / 1,024 out，seed 25161），prefill prefix 命中 ~99.94%",
+      "gain": "MTP1 Triton Verify+Commit 6,739.77 → 7,687.77 tok/s 级别（+14.07%），TPOT 25.58 → 22.17 ms、P99 28.28 → 23.00 ms，接受率 92.16% → 92.97%；MTP2 7,634.70 → 8,721.44（+14.23%），TPOT 22.55 → 19.45、P99 29.17 → 25.32，接受率 87.77% → 87.74%；MTP3 自动（Chunked + TileLang）8,970.96 → 9,133.64（+1.81%），TPOT 18.95 → 18.56、P99 29.07 → 19.96，接受率 81.29% → 83.05%。MTP3 各组合：Triton recurrent 7,880.01（TPOT 21.81/34.15，81.59%）、TileLang recurrent 2,056.33（87.49/92.31，81.37%，吞吐 -73.90%）、TileLang chunked 8,996.26（18.93/29.03，81.31%）、Automatic 8,970.96（18.95/29.07，81.29%）、MTP4 7,983.61（21.46/32.89，75.66%）。固定 TileLang Commit 时 chunked Verify 吞吐是 recurrent Verify 的 4.37x；非强制 MTP3 相对 MTP3 Triton 吞吐 +13.84%（四路 decode rank 复用已 warm 的 kernel，就绪后 0 次编译）；TileLang 平均吞吐比 Triton +15.62%。精度：GPQA Diamond 一次自动 TileLang 跑 179/198（90.40%），另一次 174/198（87.88%）（batch 32、temp 1.0、top-p 0.95、top-k 20、122,880 输出上限）；参照 1P+1D TP=1 且关 ReplaySSM 的旧跑 3,613.83 output tok/s @ 并发 64、173/198（87.37%）。",
+      "cost": "P99 有风险：TileLang 相对 disabled 在第 2 轮 P99 回退 7.92 ms，5 次测量只有 1 次满足 20 ms P99；TileLang recurrent 单层比 Triton 更慢（-73.90% 吞吐）；依赖 #25160 的算子包先合入；缺 TileLang 包时自动退回 Triton Recurrent。",
+      "pitfalls": {
+        "hit": "直接用 TileLang recurrent 做 Verify，吞吐比 Triton 低 73.90%（2,056 vs 7,880 tok/s 级），且 P99 可能突破 20 ms 目标。",
+        "fix": "Verify 一律用 TileLang chunked（比 recurrent 4.37x）并把 Commit 固定为 TileLang；同时盯 P99（本例 5 轮只有 1 轮达 20 ms）。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/25161",
+      "status": "已验证"
+    },
+    {
+      "line": "ascend",
+      "family": "other",
+      "name": "vLLM-Ascend · DeepSeek-V4.1 非末次 prefill chunk 跳过 decoder 层（延迟 -27.3%、prefill +1.75%~+5.25%）",
+      "mechanism": "让 DeepSeek-V4.1 的有界 SWA decoder replay（--swa-bounded-replay）在非末次 chunked prefill 步生效，并对齐上游 vLLM #65524：所有 DP 副本一致时跳过远端非末次 chunk 的 decoder replay 层（L20–L39），仍保留 write_batch_kv 写 cut layer 的共享 KV 并返回零占位；按无状态 prompt 尾边界（tail_start = prefill_len - min_remaining）压缩远端/跨界 chunk，decoder 层上钳 decoder_replay_floor 而 cut layer 不钳；DP 侧用三个投票位（_DP_FLAG_COMPACT / _DP_FLAG_SKIP / _DP_FLAG_DUMMY），当每个副本都是 SKIP 或 DUMMY 且至少一个 SKIP 时才全局跳过。闸门：支持 CUDAGraphMode.NONE 与 FULL_DECODE_ONLY、强制 PCP==1、PP==1、scheduler policy != priority、min_cut_step > max_graph_tokens + window，多模态模型禁用 graph-mixed tail-skip，PD 分离下只允许已验证的 producer 侧跳层。",
+      "engine": "vLLM-Ascend (DeepSeek-V4.1)",
+      "versions": "vllm-project/vllm-ascend main（PR 26129，merged 2026-12-16T14:44Z）；基于 #25707（@QwertyJack）；对齐上游 vllm-project/vllm#65524；Atlas A5 / Ascend 950DT（8 卡）",
+      "config": "分离 1P1D（8×950DT Prefill + 8×950DT Decode，开 DSpark）跑 GPQA Diamond 3 次；单节点 8×950DT 纯 prefill（DP8/EP8/TP1/PCP1/PP1，--enforce-eager，128K 上下文 = 126,976 cached + 4,096 new）；非对称 DP8（16K prompt）",
+      "gain": "纯 prefill 延迟/吞吐（new tokens：A 延迟/吞吐 → B 延迟/吞吐，变化）：2048 115.223 ms/17,235.7 → 117.243/16,938.7（+1.75%）；4096 157.325/25,246.3 → 165.580/23,987.7（+5.25%）；8192 304.497/26,088.1 → 310.184/25,609.8（+1.87%）；16384 589.104/26,968.9 → 600.794/26,444.2（+1.98%）；32768 1152.325/27,574.7 → 1183.788/26,841.8（+2.73%）。非对称负载干净延迟（max_tokens=1，2 warmup + 5 次）：8+0 0.7785 s（基线）、7+1 0.7431 s（-4.5%）、1+7 0.5662 s（-27.3%）。精度：GPQA Diamond 3 次 93.43%/92.42%/91.92%，均值 92.59%（550/594，0 错误，外部 KV 命中 99.9%–100%，DSpark accept length 2.23–2.44）。",
+      "cost": "闸门严格（PCP/PP/图模式/策略/多模态均受限），不满足时自动不跳；跳过需要 DP 全副本一致投票；纯 prefill 吞吐有 1.75%–5.25% 的小幅回退（延迟换吞吐结构变化）。",
+      "pitfalls": {
+        "hit": "空闲 DP 副本投 DUMMY 票否决了活跃远端 chunk 的跳层，造成 7+1 比 8+0 慢 34% 的延迟倒挂（0.7431 s vs 0.7785 s 场景下仍差 34%）。",
+        "fix": "改成三投票位语义：所有副本都是 SKIP 或 DUMMY 且至少一个 SKIP 才全局跳过（空闲副本不否决活跃 chunk），并按 8+0/7+1/1+7 三种负载分别回归。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/26129",
+      "status": "已验证"
+    },
+    {
+      "line": "ascend",
+      "family": "other",
+      "name": "verl-SpeCo · P-EAGLE 草稿注意力可选 SDPA/eager，Ascend NPU 可用（SpeCo 论文官方仓）",
+      "mechanism": "SpeCo 论文的官方代码仓 verl-project/verl-SpeCo 里，P-EAGLE 原本只有 flex_attention 路径，在 Ascend NPU 上不可用或不实用；EAGLE3 虽有 attention_backend 构造参数但训练器从不配置；性能诊断还直接读 torch.cuda，导致 NPU 跑起来不报加速器显存字段。本 PR 把草稿注意力后端做成可选（auto|flex_attention|sdpa|eager，auto 在 CUDA 用 flex_attention、在其它设备用 SDPA），build_peagle_block_mask 对 flex 返回 BlockMask、对 SDPA/eager 返回稠密布尔 mask，PeagleAttention 分发到 flex/SDPA/手写 eager softmax，稠密路径加对角守卫避免 padding 行产生全 False 的 softmax 行，并经 PEagleTrainerBackend._build_draft_config 接线；同时引入设备无关的 stream 同步、显存查询与 cache 清理辅助函数。",
+      "engine": "verl-SpeCo（SpeCo 论文训练仓）",
+      "versions": "verl-project/verl-SpeCo main（PR 219，merged 2026-12-16T12:18:47Z）；Ascend NPU 目标",
+      "config": "PeagleConfig.attention_backend = auto | flex_attention | sdpa | eager",
+      "gain": "无吞吐数字。作用是让 P-EAGLE（SpeCo 的核心机制）在 Ascend NPU 上可训练与可诊断：原来只有 flex_attention 一条路，NPU 上不可用；现在可走 SDPA/eager，且性能诊断不再只认 torch.cuda。",
+      "cost": "稠密 mask 路径比 flex BlockMask 路径更耗显存（稠密布尔 mask）；eager 路径速度最慢，只作兜底。",
+      "pitfalls": {
+        "hit": "在 Ascend NPU 上跑 P-EAGLE 训练，flex_attention 不可用；即使跑起来，性能诊断直读 torch.cuda 导致加速器显存字段全空，看不到显存问题。",
+        "fix": "把 attention_backend 做成可选（auto 在非 CUDA 上自动落到 SDPA），稠密路径加对角守卫，并用设备无关的显存/同步辅助函数替换直读 torch.cuda。"
+      },
+      "evidence": "A",
+      "url": "https://github.com/verl-project/verl-SpeCo/pull/219",
+      "status": "实验性"
     }
   ],
   "version": "v1",
-  "generated_at": "2026-12-16T02:31:42+08:00"
+  "generated_at": "2026-12-17T02:27:17+08:00"
 }
