@@ -204,7 +204,10 @@
   }
 
   function setHashFocus(id) { history.replaceState(null, '', '#card-' + id); }
-  function setHashDate() { history.replaceState(null, '', '#' + state.date); }
+  // 地址栏只保留 #card-<id> 聚焦深链，不再写 #<日期>：日期 hash 会在下次打开/刷新时
+  // 被 boot 当成用户选中的期号，页面于是永远停在旧一期，看起来像“站点不更新”。
+  // 默认永远进最新一期；切到旧一天只改页面内状态，不写进地址栏（2026-12-22 修）。
+  function clearDateHash() { history.replaceState(null, '', location.pathname + location.search); }
 
   // CSS 里 html{scroll-behavior:smooth} 会让程序化 scrollTo 变成动画，导致聚焦后
   // 目标卡首行短时间不在视口内；这里强制瞬时回到页首。
@@ -230,12 +233,12 @@
     return true;
   }
 
-  // 退出聚焦：恢复全部卡片与默认筛选，hash 回到日期
+  // 退出聚焦：恢复全部卡片与默认筛选，清掉聚焦 hash
   function exitFocus() {
     if (!state.focus) return;
     state.focus = null;
     document.body.classList.remove('focusing');
-    setHashDate();
+    clearDateHash();
     renderFilters();
     renderDay();
     scrollTopInstant();
@@ -278,7 +281,7 @@
       b.addEventListener('click', function () {
         state.source = b.getAttribute('data-src');
         state.tune = false; // 点任一 source chip 清掉调优筛选，避免两个维度叠加
-        if (state.focus) { state.focus = null; setHashDate(); }
+        if (state.focus) { state.focus = null; clearDateHash(); }
         document.body.classList.remove('focusing');
         renderFilters();
         renderList();
@@ -289,7 +292,7 @@
       tuneBtn.addEventListener('click', function () {
         state.tune = !state.tune;
         if (state.tune) state.source = '全部'; // 调优只与「全部」共存，不与具体来源叠加
-        if (state.focus) { state.focus = null; setHashDate(); }
+        if (state.focus) { state.focus = null; clearDateHash(); }
         document.body.classList.remove('focusing');
         renderFilters();
         renderList();
@@ -661,7 +664,7 @@
       }
       document.body.classList.toggle('focusing', !!state.focus);
       renderDay();
-      history.replaceState(null, '', state.focus ? '#card-' + state.focus : '#' + date);
+      if (state.focus) setHashFocus(state.focus); else clearDateHash();
       if (state.focus) scrollTopInstant();
     }).catch(function (e) {
       el.list.innerHTML = '';
@@ -675,7 +678,7 @@
 
     el.search.addEventListener('input', function () {
       state.query = el.search.value;
-      if (state.focus) { state.focus = null; setHashDate(); document.body.classList.remove('focusing'); }
+      if (state.focus) { state.focus = null; clearDateHash(); document.body.classList.remove('focusing'); }
       renderList();
     });
 
@@ -706,7 +709,8 @@
           if (index.dates.some(function (x) { return x.date === d; })) start = d;
         }
       }
-      if (!start) start = index.dates.some(function (d) { return d.date === hash; }) ? hash : index.dates[0].date;
+      // 地址栏里遗留的 #<日期>（旧版本写下的）一律忽略：始终落到最新一期，加载后清掉。
+      if (!start) start = index.dates[0].date;
       state.pendingFocus = focusFromHash;
       goto(start);
     }).catch(function (e) {
