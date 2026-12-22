@@ -41,6 +41,14 @@
     return p.length === 3 ? (p[0] + ' 年 ' + Number(p[1]) + ' 月 ' + Number(p[2]) + ' 日') : d;
   }
 
+  // 最新一期旁边显示「HH:MM 更新」，让读者一眼看出站点每天都在更新
+  function fmtUpdated(iso) {
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    var hh = String(d.getHours()), mm = String(d.getMinutes());
+    return (hh.length < 2 ? '0' + hh : hh) + ':' + (mm.length < 2 ? '0' + mm : mm) + ' 更新';
+  }
+
   function verdictClass(v) {
     if (!v) return 'maybe';
     if (/^(是|值得|有用|有)/.test(v)) return 'yes';
@@ -203,10 +211,9 @@
     return 0;
   }
 
-  function setHashFocus(id) { history.replaceState(null, '', '#card-' + id); }
-  // 地址栏只保留 #card-<id> 聚焦深链，不再写 #<日期>：日期 hash 会在下次打开/刷新时
-  // 被 boot 当成用户选中的期号，页面于是永远停在旧一期，看起来像“站点不更新”。
-  // 默认永远进最新一期；切到旧一天只改页面内状态，不写进地址栏（2026-12-22 修）。
+  // 地址栏不写任何会决定日期的 hash（2026-12-22 去 #<日期>，12-23 去 #card-<id>）。
+  // 只要用户收藏/刷新带 hash 的地址，boot 会按 hash 回到旧一期，看起来像“站点不更新”：
+  // 切期、点开卡片都只改页面内状态；#card-<id> 只作当次分享深链，且只认最新一期的卡。
   function clearDateHash() { history.replaceState(null, '', location.pathname + location.search); }
 
   // CSS 里 html{scroll-behavior:smooth} 会让程序化 scrollTo 变成动画，导致聚焦后
@@ -226,7 +233,6 @@
     state.query = '';
     if (el.search) el.search.value = '';
     document.body.classList.add('focusing');
-    setHashFocus(state.focus);
     renderFilters();
     renderList();
     scrollTopInstant();
@@ -629,7 +635,9 @@
   }
 
   function renderDay() {
-    el.dateLabel.textContent = fmtDate(state.date);
+    var latest = state.index && state.index.dates && state.index.dates[0] && state.index.dates[0].date;
+    el.dateLabel.textContent = fmtDate(state.date) +
+      (state.date === latest && state.index.updated ? ' · ' + fmtUpdated(state.index.updated) : '');
     var idx = state.index.dates.findIndex(function (d) { return d.date === state.date; });
     el.prev.disabled = idx >= state.index.dates.length - 1;
     el.next.disabled = idx <= 0;
@@ -664,7 +672,7 @@
       }
       document.body.classList.toggle('focusing', !!state.focus);
       renderDay();
-      if (state.focus) setHashFocus(state.focus); else clearDateHash();
+      clearDateHash();
       if (state.focus) scrollTopInstant();
     }).catch(function (e) {
       el.list.innerHTML = '';
@@ -699,18 +707,18 @@
       if (!index || !index.dates || !index.dates.length) throw new Error('还没有任何一期内容');
       state.index = index;
       var hash = location.hash.replace('#', '');
-      var focusFromHash = null, start = null;
+      var focusFromHash = null;
+      var start = index.dates[0].date;   // 永远先到最新一期，任何 hash 都不改日期
       if (hash.indexOf('card-') === 0) {
-        focusFromHash = hash.slice(5);
-        // id 形如 20261118-009 → 期号 2026-11-18；据此直接加载对应那天
-        var m = focusFromHash.match(/^(\d{4})(\d{2})(\d{2})/);
+        var fid = hash.slice(5);
+        // id 形如 20261118-009 → 期号 2026-11-18；只有最新一期的卡才聚焦（旧期深链不再把页面钉在旧一期）
+        var m = fid.match(/^(\d{4})(\d{2})(\d{2})/);
         if (m) {
           var d = m[1] + '-' + m[2] + '-' + m[3];
-          if (index.dates.some(function (x) { return x.date === d; })) start = d;
+          if (d === start) focusFromHash = fid;
         }
       }
-      // 地址栏里遗留的 #<日期>（旧版本写下的）一律忽略：始终落到最新一期，加载后清掉。
-      if (!start) start = index.dates[0].date;
+      // 地址栏里遗留的 #<日期> 与旧期 #card-<id> 一律忽略：始终落到最新一期，加载后清掉。
       state.pendingFocus = focusFromHash;
       goto(start);
     }).catch(function (e) {
