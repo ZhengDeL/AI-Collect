@@ -1,6 +1,6 @@
 {
   "version": "v1",
-  "generated_at": "2026-12-24T02:34:36+08:00",
+  "generated_at": "2026-12-24T02:59:05+08:00",
   "items": [
     {
       "id": "N1",
@@ -34646,7 +34646,7 @@
         "L4"
       ],
       "engine": "vllm-ascend issue #27930 (Bug)",
-      "gain": "机制自报（错误类型）：AscendStore/Memcache 池在特定时序下会把另一个前缀的 KV 当作当前请求 key 的命中返回——静默数据错误。",
+      "gain": "机制自报（错误类型）：AscendStore/Memcache 池在特定时序下会把另一个前缀的 KV 当作当前请求 key 的命中返回——静默数据错误。根因已定位到 store 侧：memcache HybridPool 的 window-4（key 已存在但本地无实例）语义把 put 静默 no-op，随后 lookup 取回别的 key 的内容——见 Ascend/memcache issue #519（9.3σ、3/3 复现）。",
       "evidence": "A",
       "pitfalls": {
         "hit": "命中判定：假命中，命中率虚高但内容错误。",
@@ -34768,15 +34768,15 @@
         "L2",
         "L4"
       ],
-      "engine": "vllm-ascend PR #28045→#27945 (Feature, opt-in shadow)",
-      "gain": "未查到端到端数字；机制自报：save 侧用 `exists` 窗口 4 做保护并计算指纹，提供 shadow（只观测）与 enforce（强制拒绝）两种模式。",
-      "evidence": "A",
+      "engine": "vllm-ascend PR #27945 (Feature, opt-in kv_fp 指纹校验，shadow/enforce 两模式；配套 vllm main commit 1d225020)",
+      "gain": "PR 正文自报（一手实测，含命令与版本）：60 小时 shadow 浸泡（12-18 14:52→12-21 02:53 UTC）共 38.05M 次 verified loads，其中 326,146 次瞬态重试（≈0.86%）全部自愈、**0 次持久失配**；10 小时 enforce 浸泡（12-21 16:42→12-22 02:42）27,537 请求、0 请求失败、0 5xx、retry_fail=0，池 26→1,652,530 keys、get_fail=0/evict=0；≈15 小时公开集+agent 负载 150,045 次 API 调用、0 失败、exact-match QA 98.64%、位置探针 99.8%，56,874 次「陈旧 staging buffer」瞬态投递 100% 被单次 retry-get 救回，~9 小时 2.56M 次驱逐下 0 次持久键→内容误投递。机制：save 侧对已存在 key 走 exists 窗口 4 保护并算 blake2b-128 指纹写 64B sidecar（key@fp1），load 侧取回后比对，指纹不符先做一次有界 re-get 重试，仍不符则 enforce 模式 fail-closed。开关：VLLM_ASCEND_KV_FP=1 / _MODE=shadow|enforce / _WIDTH=128（默认 off，关闭时零开销）。",
+      "evidence": "B",
       "pitfalls": {
-        "hit": "命中判定：enforce 模式下指纹不符的命中被判为 miss。",
-        "consist": "一致性：这是针对 issue #27930「别的前缀被当成命中」的直接补救；代价是每次读多一次指纹计算。",
-        "block": "阻塞项：指纹校验要额外读一次数据，命中路径带宽翻倍。",
-        "engine_change": "需改 vllm-ascend 的 AscendStore 连接器校验层。",
-        "active": "active=open，PR #27945"
+        "hit": "命中判定：enforce 模式下指纹不符的命中被判为 miss 并重算该 block；shadow 模式只记不拒。",
+        "consist": "一致性：这是针对 issue #27930「别的前缀被当成命中」与 memcache #519「window-4 静默 no-op」的客户端侧补救层，能检测并自愈瞬态失配，但不修复 store 侧完整性；残留风险：blob 被驱逐后残留的 @fp1 sidecar 会持续报失配，enforce 下可能 fail-close 合法请求（2.56M 次驱逐观测中 0 次，但已在 kv_fp.py 明确披露）。",
+        "block": "阻塞项：命中路径多一次 128B 采样读 + 一次 sidecar get；PR 未给该开销的端到端延迟数字。",
+        "engine_change": "需改 vllm-ascend AscendStore 连接器校验层（新增 kv_fp.py/kv_verify.py 两个文件，+1,581 行）；上游 vllm-ascend PR #28045 是文档 PR（DeepSeek V4.1 Flash 基准与 950 兼容性），与此无关。",
+        "active": "active=open，PR #27945（2026-12-23 07:51Z 建，mergeable_state=blocked）；依赖上游 memcache #519/#520 修复前只能当低开销 canary 常驻。"
       },
       "url": "https://github.com/vllm-project/vllm-ascend/pull/27945",
       "status": "候选",
@@ -35585,6 +35585,56 @@
         "active": "active=论文自报，arXiv v1 2026-12-22 提交；仿真，无硬件实现"
       },
       "url": "http://arxiv.org/abs/2612.35933v1",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "A395",
+      "line": "ascend",
+      "name": "Ascend MemCache HybridPool：put 命中已有 key 时静默 no-op，lookup 会投递另一个 key 的内容（键→内容完整性破坏）",
+      "scenario": [
+        "S3"
+      ],
+      "layers": [
+        "L2",
+        "L4"
+      ],
+      "engine": "Ascend/memcache 1.3.0 与 1.3.1（hybrid DRAM/SMEM，C++ 库 commit 9dc22e2a）+ vLLM-Ascend v0.32.0rc1 AscendStoreConnector（PD 分离 P=dp4×tp4 / D=dp8×tp2）",
+      "gain": "一手实测（issue 正文含完整 collect_env 与 A/B 对照）：memcache 1.3.0 与 1.3.1 均复现误投递；同一池同一时刻，key K 的 lookup 返回的是另一个前缀 K' 的 48MiB KV，14 个层位逐位比对全部不符（stored_fp(K)=2b35f34504745932、delivered_fp=384d651a7e87566b = stored_fp(K')），对模型表现为大段乱码输出（同 prompt 重放必现、对照组干净）；触发 window-4 的负载下误投递率显著升高（9.3σ，复现 3/3 次），不触发 window-4 的对照负载 0 次。触发链：window-1 新键正常写；window-2/3 存在且本地命中正常覆盖；**window-4（存在但本地无实例）put 静默 no-op**，随后该 key 走跨节点取数路径取回别的 key 的内容，且 per-key status 仍为 0（无任何错误上报）。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：key 存在性命中但内容错，客户端无法区分「没写进去」和「取错了」——命中率与命中内容正确率必须分开统计。",
+        "consist": "一致性：store 侧「键存在性」与「内容一致性」无原子保证且不报错，客户端 kv_fp 指纹只能事后检测不能修复；同族线索 #475（写确认 RPC 丢失后 key 停留 ALLOCATED、不可读不可重写）、#476（重复写返回 MMC_DUPLICATED_OBJECT）同源于 put-if-absent 语义。",
+        "block": "阻塞项：静默输出错误，比崩溃更危险（用户看到乱码但服务无异常）。",
+        "engine_change": "需改 memcache store 侧窗口语义（window-4 put 覆盖或显式报错）与跨 rank 取数的键→槽位映射；客户端侧需 vllm-ascend PR #27945 的 kv_fp 指纹校验。",
+        "active": "active=open，Ascend/memcache issue #519（2026-12-23 建；仓 Star 198 / Fork 130 / Issues 41）"
+      },
+      "url": "https://gitcode.com/Ascend/memcache/issues/519",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "A396",
+      "line": "ascend",
+      "name": "Ascend MemCache standalone：SMEM 组组建窗口内 save 计入 stored_keys，但客户端 exists()/lookup 恒 0 命中",
+      "scenario": [
+        "S3"
+      ],
+      "layers": [
+        "L2",
+        "L4"
+      ],
+      "engine": "Ascend/memcache 1.3.0（standalone P + metaservice）+ vLLM-Ascend v0.32.0rc1 （A3 16×Ascend910，CANN 9.2.1，torch_npu 2.10.0.post7）",
+      "gain": "一手实测（issue 正文含时间线证据）：standalone 进程重启（SMEM 组重新组建）后的 ~15–20 分钟窗口内，客户端 put 成功返回、store 侧 stored_keys 计数 +N、metrics exist_key 能查到（362 计数 / 361 命中），但客户端 exists(keys)（同一条 batch_is_exist 路径）与后续 lookup 对该批键恒为 0 命中；等待 20 分钟以上不恢复，re-put 同键也不可修复（window-4 no-op 语义，见 #519）；窗口结束后保存的键立即正常（对照组 45 键 75 秒后命中，external hit rate 49%）。工程影响：PD 分离下每次 P 引擎重启后约 20 分钟内新产生的池前缀永不命中，本该命中池的请求走全量 prefill——这是隐性性能损失而不是错误。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：存在性视图与客户端可见性分裂——metrics 说命中、客户端 says miss，命中率统计口径会骗人。",
+        "consist": "一致性：stored_keys 计数、metrics exist_key 与客户端 exists() 三者不自洽；与 #519 叠加时，客户端「先 exists 后 put」的去重逻辑会把这批键当作已存在而跳过写 sidecar/校验数据，放大不一致面。",
+        "block": "阻塞项：不阻塞请求，但重启后约 20 分钟内池命中率归零；且与 #519 叠加会跳过校验写入。",
+        "engine_change": "需改 memcache 索引（key→entry）与数据落盘的可见性/提交顺序，或让 save 在组建窗口内显式返回「暂不可用」而非成功+计数；客户端侧需 kv_fp 指纹校验（PR #27945）。",
+        "active": "active=open，Ascend/memcache issue #520（2026-12-23 建，与 #519 同一部署环境、同一作者）"
+      },
+      "url": "https://gitcode.com/Ascend/memcache/issues/520",
       "status": "候选",
       "flag": "新增"
     }
