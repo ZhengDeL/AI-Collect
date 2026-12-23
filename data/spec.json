@@ -1,5 +1,5 @@
 {
-  "date": "2026-12-23",
+  "date": "2026-12-24",
   "items": [
     {
       "line": "nvidia",
@@ -6374,6 +6374,402 @@
       "status": "建议试"
     },
     {
+      "line": "nvidia",
+      "family": "other",
+      "name": "vLLM #74608 · 自适应验证把 KV 读取与 token 分开计价（接受率不变、并发越高收益越大）",
+      "mechanism": "自适应验证（AV）原来按 target token 数建代价表，而且代价表是在「单请求 + 8K 上下文」下 profile 出来的：每多 profile 一个 token，就把它所在的整个请求连同 KV 读一起算进去。而真实 decode step 里，多一个 draft 只是给已在 batch 里的请求加一行 query，AV 因此把 draft 的代价定得过高、低估了多验证一个 draft 的收益。改法：adaptive_verification.py 的 fit_verify_cost_model 把 forward 建模为 dense_ms[num_tokens] + kv_ms * num_kv_tokens，在「配置的上下文长度」与「其 1/8」两种长度下各 profile 一次，取能承载该 token 数的最少请求数；async_utils.py 的 StepTimingSample 记录每步实际读取的 KV token 数；model_runner.py 的 _dummy_run 接受请求数。AV 只决定验证哪些 draft，不改采样，所以输出分布不变。",
+      "engine": "vLLM（Adaptive Verification + DSpark/XPress/DFlash drafter）",
+      "versions": "vLLM PR 74608（[Perf][Spec Decode] Price adaptive verification KV reads separately from tokens），merged 2026-12-22T22:09:51Z；main 1b13e120ae vs PR 0d2eeb5cde；torch 2.14.0+cu130、FlashInfer 0.7.6.post1；硬件 1×GB200",
+      "config": "vllm serve <target> --max-model-len 8192 --port 8123 --seed 0 --speculative-config '{\"method\":\"dspark\",\"model\":\"deepseek-ai/dspark_qwen3_8b_block7\",\"num_speculative_tokens\":7,\"draft_sample_method\":\"probabilistic\",\"enable_adaptive_verification\":true}'；XPress 用 UIUC-SSAIL/Qwen3-8B-XPress-b16（num=15）、Gemma-4-31B 用 z-lab/gemma-4-31B-it-DFlash（num=15）、Nemotron 用 RedHatAI/NVIDIA-Nemotron-3-Super-120B-A12B-speculator.dflash（num=7）；压测 vllm bench serve --backend openai-chat --dataset-name spec_bench --spec-bench-output-len 256 --temperature 1.0 --seed 0（并发 1/8/32/128）",
+      "gain": "PR 自报一手实测（Spec-Bench 480 题，SHA-256 4b6d33e7…f04，256 输出 token，seed 0，每配置 6 台新 server 顺序 main/PR/PR/main/main/PR，gain=mean(PR)/mean(main)−1）：Qwen3-8B+DSpark(block7, estimator) +7.5%(+2…+13)/+11.7%(+3…+21)/+14.1%(+8…+20)/+21.0%(+8…+34)（1/8/32/128 并发），TPOT@2req/s −6.8%、@8req/s −13.6%；Qwen3-8B+XPress(block16) +3.7/+2.4/+14.2/+18.0%，TPOT −5.3%/−9.4%；Qwen3-8B+DSpark(confidence head) +5.0/+0.9/+15.8/+2.1%；Gemma-4-31B+DFlash(block16) +5.2/+7.3/+10.6/+7.6%，TPOT −6.9%/−11.1%；Qwen3.5-9B+DFlash(hybrid) −1.5/−0.3/+5.5/+3.0%；Nemotron-3-Super NVFP4+DFlash(block8, hybrid 40 层 Mamba2) +2.5/−1.3/−0.4/−6.5%。被验证 draft 数（8/32/128 并发）：DSpark estimator 3.3/2.3/1.5→7.0/5.4/4.1；XPress 3.7/2.8/1.9→14.5/6.8/4.8。",
+      "cost": "无新参数，AV 关闭路径完全不变；只改「验证哪些 draft」，不改采样也不改输出分布。代价表要在两种上下文长度下多 profile 一轮，启动/标定时间略增。作者自述噪声 2–9%，小于 10% 的增益未分辨；某节点首台 server 快 8–19% 偏向 main。hybrid 目标（Qwen3.5-9B、Nemotron-3-Super）上两个 drafter 每步只到 2.3–3.2 token，收益基本被抵消甚至转负。",
+      "pitfalls": {
+        "hit": "以为 AV 的收益主要来自「验证更多 token」——实际瓶颈是代价表把整条请求的 KV 读算进了每一个 draft token，低估了多验证一个 draft 的边际成本；照搬单请求 8K 上下文的 profile 曲线到高并发场景会得出 AV 反而更慢的结论。",
+        "fix": "开 enable_adaptive_verification 后用 1/8/32/128 并发分别测，不要只看单并发；核对日志里实际被验证的 draft 数是否接近 num_speculative_tokens；hybrid（GDN/Mamba2）模型不要指望 AV 收益，Qwen3.5-9B 与 Nemotron-3-Super 上就是持平或负收益。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/vllm-project/vllm/pull/74608",
+      "status": "建议试"
+    },
+    {
+      "line": "nvidia",
+      "family": "other",
+      "name": "vLLM #76856 · 自适应验证补齐 3/5/6/7 的小宽度 CUDA graph（小 batch 前向最多快 9.8%）",
+      "mechanism": "自适应验证用变长验证长度，默认的 CUDA graph 捕获网格跳过 3、5、6、7 这几个小 token 数，这些 batch 只能落到 padded graph 里跑，浪费算力。改法：vllm/config/compilation.py 的默认 AV 网格补上 3、5、6、7；>8 的宽度与 dense-head 模式不变。代价是捕获的 graph 变多、启动时捕获时间变长。",
+      "engine": "vLLM（Adaptive Verification CUDA graph 网格）",
+      "versions": "vLLM PR 76856（[Spec Decode] Densify small adaptive verification CUDA graphs），merged 2026-12-23T02:36:05Z；基准源码 a667cb841b7f1d82e1f8c62ceb410bd7897902b2；硬件 4×RTX PRO 5000 72GB Blackwell（TP4+EP）、HY4 Flash 真 FP8 权重；Python 3.14.11、torch 2.14.0 CUDA 13.0、Triton 3.8.0、Transformers 5.27.1、FlashInfer 0.7.4、DeepGEMM 2.8.1+44cba7d",
+      "config": "在 vllm/config/compilation.py 的默认 AV 捕获网格里加入 3、5、6、7；无命令行开关。测量方法：固定验证 batch 用生产 FULL CUDA graph 重放 100 次×5 sample，每次恢复可变状态，CUDA event 计时取 TP rank 最大值",
+      "gain": "PR 自报一手实测：中位 target FULL-graph 捕获时间 7.164 s → 8.273 s（+1.11 s）；受控 target forward GPU 延迟（BS=1、TP=4、2048-token KV 前缀）3 token 17.070→16.595 ms（−2.78%）、5 token 20.633→18.607 ms（−9.82%）、6 token 21.092→19.538 ms（−7.37%）、4 token 不变。",
+      "cost": "启动期多捕获 4 个宽度 → 捕获时间 +1.11 s；显存多占几份 graph buffer。收益集中在「验证宽度刚好是 3/5/6/7」的 batch，4 token 与 >8 的宽度无变化。",
+      "pitfalls": {
+        "hit": "AV 生效但小 batch 前向没变快——因为捕获网格里没有 3/5/6/7，这些宽度一直在跑 padded graph；同时会看到启动慢了一秒多，以为是自己机器的问题。",
+        "fix": "升级到含 PR 76856 的版本；改网格后重新测捕获时间（预期 +1 s 量级）再对比吞吐；核对 padded graph 命中情况时按验证宽度分桶看，不要只看平均。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/vllm-project/vllm/pull/76856",
+      "status": "建议试"
+    },
+    {
+      "line": "nvidia",
+      "family": "draft",
+      "name": "vLLM #75056 · FlashInfer GDN prefill 不再把 NaN 写进共享 null block（DFlash2 接受率 22%→97%）",
+      "mechanism": "vLLM 规定 padded/dummy 行统一指向所有 KV cache group 共享的 null block（block 0），它只供滑窗 attention 在 mask 下读被淘汰的块，绝不能被写入状态；但 FlashInfer GDN prefill 是就地写最终状态，绕过了这条规则。CUDA graph capture 时 dummy prefill 行的输入根本不计算（conv kernel 跳过 null block 行），它们的状态（实际是 NaN）就落进了 block 0。触发条件：capture 的 dummy 行持有多于一个 token（投机解码时多于 num_speculative_tokens + 1）——默认在 <70GB 的 GPU（512-token graph 的 256 行）和 SM100（8192-token graph 的 1024 行）上出现，任何 --max-num-seqs 小于最大 prefill graph 的 GPU 都会。受害条件：滑窗层且 attention 会乘掉 mask 掉的 null 位置——SM8.x 与 SM100 的 FlashAttention 会，FlashInfer / Triton / SM90 的 FlashAttention 不会。改法：QwenGatedDeltaNetAttention._forward_flashinfer_prefill 给 null block 行写索引 −1（FlashInfer 会跳过）；CP 路径不能带 write indices（FlashInfer 会回退非 CP），故在调用后清空 null slot（B200 上 --max-num-seqs 8 启动会跑 36 次全 dummy 的 CP 调用，不清会留下 >210,000 个 NaN）。",
+      "engine": "vLLM（GDN/Gated DeltaNet + FlashInfer prefill + DFlash2 drafter）",
+      "versions": "vLLM PR 75056（[Bugfix][GDN] Stop FlashInfer GDN prefill from leaving NaN in the shared null block，修 #76585），merged 2026-12-23T10:29:09Z；head 556d7563b0、main 8b5120ff50；FlashInfer 0.7.7、Python 3.12；硬件 RTX A6000(SM86)/H200(SM90)/B200(SM100)",
+      "config": "Qwen4-35B-A3B-FP8 + RadixArk/Qwen4-35B-A3B-Dflash2，tensor_parallel_size=2、max_model_len=16384、max_num_seqs=2、trust_remote_code=True、hf_overrides={\"aux_hidden_state\":\"hc_mix\"}、speculative_config={\"method\":\"dflash\",\"model\":\"RadixArk/Qwen4-35B-A3B-Dflash2\",\"num_speculative_tokens\":5}；单测 pytest tests/kernels/mamba/test_gdn_forward_core_split.py tests/kernels/mamba/test_gdn_prefill_flashinfer.py -q",
+      "gain": "PR 自报一手实测：null block 统计（非零值数, NaN 数）RTX A6000 由 (524288, 524288)×6 层 → (0, 0)，H200 同，B200 由 (47104, 47104) → (0, 0)。端到端 draft 接受率（命中窗口的 prompt 长度 / 对照长度，greedy、128 输出 token）：RTX A6000+FlashAttention 默认 22%/99% → 97%/100%；B200+FlashInfer 默认 96%/98% → 97%/98%；B200+FLASH_ATTN 后端 17%/98% → 95%/97%。单测 A6000/H200/B200 均 35 passed 2 skipped；把 main 的代码换回去则 4 failed。",
+      "cost": "只改 GDN 默认路径的 prefill 写入行为，对已正常工作的配置无性能影响（NaN 清除是纯清理动作）；其他状态写入方仍可能落 block 0（GLM-5.x KDA prefill 见 #57156；#63620 提议把 dummy 行彻底移出 block 0），本 PR 不覆盖。",
+      "pitfalls": {
+        "hit": "DFlash2 草稿「在某些 prompt 长度上接受率突然掉到 ~20%」——看起来像模型或温度问题，实际是 null block 被写进 NaN，滑窗层读了被污染的块；Lara Mini 在 SM8.x 上更严重：窗口一丢块，每个请求输出全 NaN。",
+        "fix": "升级含 PR 75056 的版本；用 PR 里的 repro 脚本统计每个 attention 层的 block 0 非零/NaN 数（应为 (0, 0)）；排查时同时看 --max-num-seqs 是否小于最大 prefill graph（越小越容易触发），以及是否用了 SM8.x/SM100 的 FlashAttention 后端。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/vllm-project/vllm/pull/75056",
+      "status": "建议上"
+    },
+    {
+      "line": "nvidia",
+      "family": "draft",
+      "name": "vLLM #75378 · draft_lm_head_quantization 支持 fp32 target head（Mistral 5 Nano 吞吐 +8~15%）",
+      "mechanism": "head_dtype 为 float32 的模型（--hf-overrides '{\"head_dtype\":\"float32\"}'，如 HY-V4 的 enable_lm_head_fp32）用 draft_lm_head_quantization 会直接报 ValueError: draft_lm_head_quantization needs the lm_head to run in the model dtype, got head_dtype=torch.float32.。根因是 LogitsProcessor._project 对任何量化 head 且 head_dtype≠模型 dtype 一律 raise，而 check_draft_lm_head_quantization 只是把这个失败提前。改法：LogitsProcessor._apply_head 让 drafter 的量化 head 自行 quant_method.apply 再 cast 到 head_dtype（其它量化 head 仍 raise，未量化 head 保留 fp32 累加路径）；删掉 check_draft_lm_head_quantization 及其两处调用（EAGLE/MTP 与 DSpark 配置）。target head 仍用 fp32 logits 验证每个 draft token，因此只有接受率会变，输出分布不变。",
+      "engine": "vLLM（EAGLE/MTP/DSpark drafter 的量化 LM head + fp32 target head）",
+      "versions": "vLLM PR 75378（[Spec Decode] Allow draft_lm_head_quantization with an fp32 target head），merged 2026-12-22T18:40:42Z；head 81d0c4e40c；硬件 1×RTX PRO 6000 Blackwell Max-Q SM120；Python 3.14.10、torch 2.14.0+cu132",
+      "config": "Mistral5-NemoChonk-Preview fork（mistral/Mistral5-NemoChonk-Preview#18），MTP drafter、4 个投机 token、greedy、512 输出 token；单测 pytest -q tests/v1/worker/test_gpu_draft_lm_head.py",
+      "gain": "PR 自报一手实测：单测 main+新增用例 2 failed / 11 passed → 本 PR 13 passed。端到端吞吐（Mistral 5 Nano 有 fp32 head、262144×3072 词表，MTP drafter 每 draft token 读一次 head）：并发 1 bf16 draft head 73.8 tok/s → nvfp4 draft head 84.5（+15%）、fp8 79.5（+8%）；并发 4 231/233 → 258/250（+9%）、249/249（+7%）；并发 16 562/554 → 611/617（+10%）、602/605（+8%）。",
+      "cost": "只放开「量化 draft head + fp32 target head」这一组合，其它量化 head 仍会 raise；drafter 的 head 精度从 fp32 降到 nvfp4/fp8，接受率会变（输出分布不变，因为验证仍用 fp32 target logits）。",
+      "pitfalls": {
+        "hit": "用 draft_lm_head_quantization 省显存时直接报 ValueError（needs the lm_head to run in the model dtype），以为量化方案不被支持——实际是 target head 是 fp32 这一个组合没被放开。",
+        "fix": "升级含 PR 75378 的版本；带 fp32 head 的模型（--hf-overrides '{\"head_dtype\":\"float32\"}'）现在可以开 draft_lm_head_quantization；对比时用接受率而不是输出分布判断（fp32 target 验证下输出分布不变，接受率会掉一点）。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/vllm-project/vllm/pull/75378",
+      "status": "建议上"
+    },
+    {
+      "line": "nvidia",
+      "family": "draft",
+      "name": "vLLM #70040 · 量化 draft model 补上 packed_modules_mapping（修 W4A16 DFlash drafter 加载失败）",
+      "mechanism": "量化 draft model 的 quant config 里缺 draft 类的 packed_modules_mapping，导致 qkv_proj、gate_up_proj 这些融合层按未量化方式建出来。改法：get_draft_quant_config() 把 draft model 类的 packed_modules_mapping 拷进 draft 的 quant config。注意 DFlashLagunaForCausalLM 与 Gemma4MTP 没有 packed_modules_mapping，它们的量化 drafter 本 PR 不修；#53122 的旧做法在 main 上已失效（Qwen3ForCausalLM 继承 SupportsQuant 被 configure_quant_config() 跳过，且 context-KV 反量化自 #64357 起不再需要）。",
+      "engine": "vLLM（DFlash drafter + compressed-tensors W4A16）",
+      "versions": "vLLM PR 70040（[Bugfix][Spec Decode] Fix packed_modules_mapping for quantized draft models，修 #53116），merged 2026-12-22T22:09:59Z；base 89c908a1b、PR head a9de3f8；compressed-tensors 0.20.1；硬件 RTX 4090、main 89c908a1b、VLLM_PLUGINS=none",
+      "config": "vllm serve RedHatAI/Qwen3.8-27B-INT4 --language-model-only --max-model-len 4096 --max-num-seqs 4 --max-num-batched-tokens 1024 --gpu-memory-utilization 0.93 --mamba-ssm-cache-dtype float16 --no-async-scheduling --speculative-config '{\"method\":\"dflash\",\"model\":\"nchapman/Qwen3.8-27B-DFlash2-W4A16-HGPTQ\",\"num_speculative_tokens\":7}'；单测 pytest tests/model_executor/test_eagle_quantization.py tests/v1/spec_decode/test_dflash_quantized_draft.py",
+      "gain": "PR 自报一手实测：tests/model_executor/test_eagle_quantization.py 修前 2 failed / 5 passed → 修后 7 passed；tests/v1/spec_decode/test_dflash_quantized_draft.py 修前 1 failed → 修后 1 passed（新增端到端用例在 tmp_path 造微型 W4A16 DFlash drafter，无需下载 checkpoint）。端到端：修前报 AttributeError: 'MergedColumnParallelLinear' object has no attribute 'data'，修后可正常加载并服务，平均接受长度 4.19。",
+      "cost": "只影响量化 draft model 的融合层构造，不涉及 target 模型；修好后量化 drafter 得以启用，显存收益与 drafter 精度需自行评估。",
+      "pitfalls": {
+        "hit": "量化 draft model 一加载就报 AttributeError: 'MergedColumnParallelLinear' object has no attribute 'data'，误以为是 HFGPTQ checkpoint 本身坏了——实际是 vLLM 没把 draft 类的 packed_modules_mapping 带进 draft 的 quant config，融合层被建成未量化。",
+        "fix": "升级含 PR 70040 的版本后重试；自研 drafter 若自带 packed_modules_mapping 需确认已被拷进 quant config；DFlashLagunaForCausalLM / Gemma4MTP 这类没有 packed_modules_mapping 的 draft 类仍需等后续修复。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/vllm-project/vllm/pull/70040",
+      "status": "建议上"
+    },
+    {
+      "line": "nvidia",
+      "family": "eagle",
+      "name": "vLLM #68286 · Qwen3.5 MTP checkpoint 缺 mtp.* 权重时启动即失败（修「服务能起但一个 draft 都不接受」）",
+      "mechanism": "量化后的 Qwen3.5/3.6 checkpoint 如果 mtp.* 张量被量化工具丢掉，服务能正常启动，但 draft 权重从未初始化 —— 表现为服务健康、请求正常返回、接受率恒为 0（实测 3801 个 draft、acceptance 0.000）。原因有两层：一是严格未初始化权重检查只对未量化模型生效（default_loader.py 的 default_enable_weights_track），而 MTP drafter 继承 target 的量化配置；二是 Qwen3_5MTP.load_weights 只做 mtp.*→model.* 重命名，缺失时没有任何告警。改法：Qwen3_5MTP.load_weights（generic/NVIDIA/ROCm/XPU 四份拷贝）在冷启动时若一个 mtp.* 张量都没见到就 raise ValueError；权重更新期间（weight_update_active()）可能只带部分 checkpoint，跳过该检查（与 MiniMax-M3 MTP 一致）。",
+      "engine": "vLLM（Qwen3.5 MTP drafter + fp8 量化 checkpoint）",
+      "versions": "vLLM PR 68286（[Bugfix][Spec Decode] Fail when a Qwen3.5 MTP checkpoint has no mtp.* weights），merged 2026-12-23T11:22:39Z；post-merge image fcf5ffad；硬件 1×RTX PRO 4500 Blackwell SM120",
+      "config": "Qwen/Qwen3.5-0.8B-Base 删掉 15 个 mtp.* 张量、quantization=\"fp8\"、MTP 1 个投机 token；32 条 greedy prompt；单测 tests/v1/e2e/spec_decode/mtp/qwen3_5/test_mtp.py",
+      "gain": "PR 自报一手实测：完整 checkpoint 下 main 能起、acceptance 0.705；删掉 mtp.* 张量后 main 仍能起但 acceptance 0.000，本 PR 冷启动即报错（新增用例 test_mtp_without_mtp_weights_fails_to_load）；tests/v1/e2e/spec_decode/mtp/qwen3_5/test_mtp.py 7 passed。",
+      "cost": "冷启动多一次「是否见到 mtp.* 张量」的检查，开销可忽略；会把手工拼装 checkpoint 的用户从「静默不可用」变成「启动失败」，属于行为变更；嫁接来的 MTP head（权重在但不匹配）仍给 ~0 接受率，本检查抓不到。",
+      "pitfalls": {
+        "hit": "服务起得好好的、请求也返回，但投机解码完全不生效（accept rate 0）——量化工具把 mtp.* 张量丢掉后 vLLM 不报错，权重从未初始化。",
+        "fix": "升级含 PR 68286 的版本后，冷启动就会明确报错；自查用 safetensors 索引确认 checkpoint 里确实有 mtp.* 张量；注意「权重在但不匹配」的嫁接 head 仍是 0 接受率，加载期检查覆盖不到。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/vllm-project/vllm/pull/68286",
+      "status": "建议上"
+    },
+    {
+      "line": "nvidia",
+      "family": "other",
+      "name": "vLLM #68621 · 混合 MoRIIO 的 draft 滑窗 KV 支持 READ/WRITE 两种传输模式",
+      "mechanism": "混合 MoRIIO 模型（部分层滑窗、部分层全注意）的滑动窗口 KV 传输，decode 侧投机分配可能超出 prompt 长度，原实现按「各 peer 分配区的尾部」裁剪 → 选错 SWA 页（base 上 26 个 READ 用例选错窗口、42 个 WRITE 用例被判不支持）。改法：改为按 producer 计算的前缀（P 算出的缩短 prompt 前缀）来选 SWA 页，两端都按 P 的前缀 + manager 保留的历史来选。",
+      "engine": "vLLM（MoRIIO 混合模型 + DSpark drafter + KV connector）",
+      "versions": "vLLM PR 68621（[MoRIIO] Transfer hybrid draft sliding-window KV in READ and WRITE modes，squash），merged 2026-12-23T07:25:15Z；base baf1dbedbd；硬件 2×8 MI355X（TP8/DCP8）；ROCm 镜像 sha256 001bb9087d9d56b390069434babbd799c39a254be2f0c7ca7b3a2174c243a3a8；lm-eval 0.4.9.2",
+      "config": "TP8/DCP8、FP8 KV、真混合权重 + DSpark 3 个投机 token、eager、GMU 0.78；lm-eval --tasks gsm8k --num_fewshot 5 --temperature 0 --max output 16384 --batch_size 48；CPU 回归用 WSL Ubuntu、Python 3.12.14、torch 2.15.0+cpu、Triton 3.8.0+cpu",
+      "gain": "PR 自报一手实测：CPU 回归 base 68 failed / 16 passed → PR 84 passed（全文件 225 passed）。GPU 端到端（GSM8K 5-shot，并发 48）：READ P/D strict 1292/1319 (97.95%)、flexible 1291/1319，平均接受长度 3.265、draft 接受率 75.48%；WRITE P/D strict 1295/1319 (98.18%)、flexible 1294/1319，AL 3.265、接受率 75.51%；错误/截断均 0。",
+      "cost": "只影响 hybrid（MoRIIO）模型的 draft 滑窗 KV 传输路径；hybrid WRITE 目前仅支持 DSpark，非 Mamba 的 SWA WRITE 仍不支持；PR 说明「保留 draft 状态」但未做完整 native 重编译验证。",
+      "pitfalls": {
+        "hit": "混合滑窗模型用 DSpark 做投机解码时，KV 传输在 READ/WRITE 模式下选错 SWA 页（base 上 26 个 READ 用例选错窗口、42 个 WRITE 用例直接判不支持），表现为解码结果异常或功能不可用。",
+        "fix": "升级含 PR 68621 的版本；注意限制：WRITE 模式只覆盖 DSpark；其余 SWA WRITE 场景仍需等后续支持；回归用 CPU 单测（base 68 failed → PR 84 passed）快速判定。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/vllm-project/vllm/pull/68621",
+      "status": "建议试"
+    },
+    {
+      "line": "nvidia",
+      "family": "other",
+      "name": "vLLM #66132 · draft attention 落后于 target 时不再给出超量的本地 prefix 命中",
+      "mechanism": "KV connector 的本地查找流程是：本地 lookup → 外部命中匹配 → 尾部截断 → 分配/KV 导入。当 target 的命中比 draft attention 更深时，会走到截断这一步而 draft 侧的块不够，于是把超出实际可复用范围的前缀报成命中（base 上报出 256 token 的本地命中，而可复用前缀其实是 0）。改法：回退到 get_computed_blocks()，取更短的、可缓存的非 Mamba 组（已有的 Mamba-only 快速路径保持不变）；scratch 组不参与比较；无 CLI、缓存格式或模型数学变更。",
+      "engine": "vLLM（KV connector + 混合 draft/target attention 缓存组）",
+      "versions": "vLLM PR 66132（[Bugfix][KV Connector] Reconcile local hits when draft attention lags，修 #66131），merged 2026-12-23T05:28:44Z；PR 619edf7b25e5 vs base 42dfe1d2f5c；Linux x86-64 Ubuntu 24.04、Python 3.12.3、PyTorch 2.13.0+cu130、pytest 9.1.1、CPU backend",
+      "config": "pytest tests/v1/core/test_prefix_caching.py -q -k test_prefix_cache_hit_uses_per_group_dcp_geometry（文件标记 cpu_test，可放 CI 的 CPU V1 Core 步骤）；需 VLLM_TARGET_DEVICE=cpu、CUDA_VISIBLE_DEVICES=\"\"、OMP_NUM_THREADS=1、VLLM_USE_RUST_FRONTEND=0、HF_HUB_OFFLINE=1",
+      "gain": "PR 自报一手实测：base 上只有 draft-False 用例失败（assert 256 == 0），1 failed / 5 passed → 本 PR 6 passed（290 deselected）；整个文件 296 passed（82.60 s）。未做 GPU 模型或真实 NIXL 传输测试。",
+      "cost": "只是把「超量的本地命中」退回到更短的正确前缀，代价是少复用一点前缀 KV；不影响缓存格式与模型数学。",
+      "pitfalls": {
+        "hit": "prefix cache 日志里的本地命中 token 数明显大于真正能复用的长度（base 上 256 vs 0），在 hybrid draft/target 模型上容易把错误的 KV 当成可复用前缀。",
+        "fix": "升级含 PR 66132 的版本；自查跑 -k test_prefix_cache_hit_uses_per_group_dcp_geometry（base 1 failed → PR 6 passed）；Mamba 组走的是既有的恢复路径，不要与这条混为一谈。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/vllm-project/vllm/pull/66132",
+      "status": "建议上"
+    },
+    {
+      "line": "nvidia",
+      "family": "draft",
+      "name": "SGLang #46539 · SGLang 支持 XPress 投机解码（DFlash + causal refiner，吞吐 +24~25%）",
+      "mechanism": "XPress 在 DFlash draft 之上加了一个 causal refiner，改进被提出 block 内 token 之间的吻合度；公开的 Qwen3-8B XPress checkpoint 之前在 SGLang 里用不了 refiner。改动：新增 Qwen3XPressModel 并加载已发布的 refiner 权重（含为推理折叠 checkpoint 里的 causal mixer）；用 Triton kernel 跑 Jacobi refinement，可用 top-C 候选或全词表；把 drafting 接进 DFlash 的 CUDA Graph 路径（带 eager fallback），target 验证仍在原 DFlash 路径上；启动时拒绝不支持的配置：非 CUDA 设备、TP>1、词表/dtype 不兼容、target LM head 非 dense。",
+      "engine": "SGLang（XPress drafter + DFlash 验证路径）",
+      "versions": "SGLang PR 46539（[Feat] xpress: Add XPress speculative decoding），merged 2026-12-22T22:50:27Z；head 21e24ad5b9、base 49a9eef7d5c；对应 vLLM 实现 PR 54448；论文 arXiv 2608.02438（论文结论属 C 级，此处只取官方 PR 自测数据）",
+      "config": "启动：TARGET_MODEL=/nas/disk1/Qwen3-8B XPRESS_DRAFT=/nas/disk2/xk/model/Qwen3-8B-XPress-b16 PORT=8898 sh ./serve.sh xpress；压测：TARGET_MODEL=/nas/disk1/Qwen3-8B PORT=8898 DATASET=gsm8k OUTPUT_DIR=/tmp/xpress-pr-results sh ./bench_pr_sample.sh xpress（把 xpress 的参数与权重换成 dflash/dspark 即为基线）",
+      "gain": "PR 自报一手实测（GSM8K）：输出 tok/s 并发 1：DFlash 678.7 → XPress 846.5（+24.6%）、并发 4：2410.4 → 3010（+24.8%）、并发 16：6074.4 → 7618.4（+25.4%）、并发 32：7032.8 → 8714.9（+23.9%）；接受长度 GSM8K 5.71 → 7.34（+28.4%）、aime26 4.20 → 5.54（+31.9%）。",
+      "cost": "启动即拒绝的场景：非 CUDA 设备、TP>1、词表/dtype 不兼容、target LM head 非 dense；drafting 走 CUDA Graph 路径需要额外 graph 缓冲与 refiner 权重显存。CI Base 状态为 Skipped（需 maintainer /tag-and-rerun-ci），AMD ROCm 10 为 warning。",
+      "pitfalls": {
+        "hit": "拿到公开的 Qwen3-8B XPress checkpoint 想在 SGLang 里用，却发现 refiner 根本不生效（和普通 DFlash 表现一样）——此前 SGLang 没有 XPress 的 refiner 实现。",
+        "fix": "升级含 PR 46539 的版本；注意启动时的四项拒绝条件（非 CUDA、TP>1、词表/dtype 不兼容、target head 非 dense）；压测时把同一脚本的 xpress 参数换成 dflash/dspark 才是同口径基线。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/sgl-project/sglang/pull/46539",
+      "status": "建议试"
+    },
+    {
+      "line": "nvidia",
+      "family": "other",
+      "name": "SGLang #55692 · wide_row_softmax_triton 遇到全 -inf 的 4096 列块不再把整行打成 NaN",
+      "mechanism": "多层 EAGLE 的 draft-extend CUDA graph runner 用 wide_row_softmax_triton 算 draft proposal（q = softmax(logits / T)）。_wide_row_softmax_partials_kernel 按 4096 列一块算 m = max(z)、s = sum(exp(z − m))；当整块都是 −inf 时 m = −inf，exp(−inf − (−inf)) = NaN，finalize 会把整行变成 NaN —— 即使该行别处还有有限 logit。触发条件：任何全 mask 的 4096 列块，包括词表不是 4096 倍数时的最后一块（vocab 之后的 padding 载入为 −inf）。改法：全 −inf 块改为偏移 0（贡献零质量），存储的 partial max 仍为 −inf，finalize 的 exp(m_blk − m_row) 不变；整行全 −inf 仍是 NaN（与 torch 一致）。",
+      "engine": "SGLang（多层 EAGLE draft-extend CUDA graph runner）",
+      "versions": "SGLang PR 55692（[Fix] spec: Keep wide_row_softmax_triton finite when a 4096-column block is all -inf），merged 2026-12-23T03:32:07Z；硬件 1×B200；fp32 logits、参考 torch fp64",
+      "config": "新增测试 test/registered/kernels/ops/speculative/test_wide_row_softmax.py；用例构造 vocab 4097 / 65537 / 12289 并把特定列段置 −inf、temperature 0.7",
+      "gain": "PR 自报一手实测：vocab 4097 且 logits[:, ::2] = −inf 时 main NaN 8194/8194 → 本 PR 0/8194、最大绝对差 1.4e-09；vocab 65537 main 131074/131074 → 0/131074、1.3e-10；vocab 12289 掩掉 block 4096:8192、T=0.7 main 49156/49156 → 0/49156、2.5e-09。正常情形（8×151936）输出 sha1 逐位相同（41d5139c94da），中位 65.6 → 65.9 µs（噪声内）。测试：main（kernel 回退）9 failed / 10 passed → 本 PR 19 passed。",
+      "cost": "只改全 −inf 块的偏移处理，不影响正常分布；整行全 −inf 仍返回 NaN（与 torch 语义一致）。PR 未做端到端多层 EAGLE draft 模型验证。",
+      "pitfalls": {
+        "hit": "多层 EAGLE draft-extend 出的 proposal 整行 NaN，且只在词表不是 4096 倍数（或某些列被 mask）的模型上出现——很容易被误判成模型/权重问题。",
+        "fix": "升级含 PR 55692 的版本；自查让词表对齐 4096 倍数或确认受影响列段；回归用新增的 test_wide_row_softmax.py（main 9 failed → PR 19 passed）。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/sgl-project/sglang/pull/55692",
+      "status": "建议上"
+    },
+    {
+      "line": "nvidia",
+      "family": "other",
+      "name": "SGLang #60800 · PP 预填充把多模态 embedding 转给投机 draft（PP2 下 EAGLE/MTP 多图请求不再 assert）",
+      "mechanism": "PP2 预填充 + EAGLE/MTP 时，第一 stage 负责嵌图、最后 stage 负责跑 draft，两边需要同一份 embeddings，此前失败于 assert input_embeds is not None（qwen3_5_mtp.py）。改法：把 handoff 从三个模型改成 runner_utils/pp_proxy.py 里的无状态 pack/unpack 函数；从 eager 或 graph forward 用的 batch 打包，padding 前解包，且 embeddings 不留在模型 proxy buffer 里（复用 graph proxy 不会把上一个请求的图泄漏给文本请求）；只有 EAGLE 系预填充且带 merged embeddings 时才发这个张量。",
+      "engine": "SGLang（PP 流水线 + EAGLE/MTP drafter + 多模态输入）",
+      "versions": "SGLang PR 60800（[Fix] pp: Relay multimodal embeddings to the speculative draft during prefill），merged 2026-12-23T08:52:04Z；Qwen/Qwen3.5-2B @ 15852e8c16；硬件 1×B300、TP1/stage；对照 783c692a63 与 PP1",
+      "config": "EAGLE 3 steps / top-k 1 / 4 draft tokens；24 条 greedy 请求、并发 1、96-token 上限，8 种颜色的图 + 纯文本代码 prompt + 三件该颜色物体；decode graphs / overlap / radix cache / FlashInfer autotune 全关、BF16 GEMM；Mooncake TP1 decode worker @ 0103c5ed1a",
+      "gain": "PR 自报一手实测：Eager PP1 vs PP2 24/24 条请求的 token id 与 verify 次数完全一致，接受长度 1552/571 = 2.718，纯图 784/330 = 2.376；Breakable graphs(64/128/256) PP1 vs PP3 24/24 一致，接受长度 1552/573 = 2.709，纯图 784/332 = 2.361。147 个既有 CPU 测试通过。未给吞吐数字。",
+      "cost": "每个相关 PP hop 多传一个 merged embedding 张量；proxy 字典浅拷贝不 clone 张量（省显存但共享内存）；Qwen GDN 不支持 full prefill capture，故这条路径在 GDN 模型上不适用。",
+      "pitfalls": {
+        "hit": "PP2 + EAGLE/MTP + 多模态（图文）请求直接报 assert input_embeds is not None，qwen3_5_mtp.py 崩溃——第一 stage 嵌的图 embedding 没传到最后 stage 的 draft。",
+        "fix": "升级含 PR 60800 的版本；纯文本请求不受影响，出现该 assert 就查 PP 阶段数与 draft 模型类型；GDN 模型不支持 full prefill capture，别用同一套结论推断。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/sgl-project/sglang/pull/60800",
+      "status": "建议上"
+    },
+    {
+      "line": "nvidia",
+      "family": "other",
+      "name": "SGLang #60823 · Muse Spark 的平衡全注意力验证从 3 个请求就启用（verify step 时间最多 −57%）",
+      "mechanism": "Muse Spark 上的 balanced full-attention verify 原本要 TP8 攒够 6 个请求、TP4 攒够 4 个请求才启用，在长而不均的 AgentX 上下文下 3 个请求就已经更快。改法：use_balanced_full 在 TP4/TP8 都从 3 个请求开始启用，并且不再取 kv_heads。",
+      "engine": "SGLang（Muse Spark DFlash2 + balanced full-attention verify）",
+      "versions": "SGLang PR 60823（[Perf][AMD] muse-spark: Use balanced full-attention verify from 3 requests），merged 2026-12-23T08:51:54Z；硬件 1×MI355X（TP8 精度、TP4/TP8 kernel 基准）；模型 amd/Muse-Spark-Open-816B-A42B-Quark-MXFP4 + DFlash2",
+      "config": "精度：MI355X、TP8、5 并发、GSM8K 1319 题 5-shot；kernel 基准：16 个 full-attention 层每 verify step 总时间，上下文长度取自 AgentX 运行、每请求平均 190–255K token",
+      "gain": "PR 自报一手实测：verify step 总时间 TP8 3 请求 1.35 → 0.98 ms（−27%）、4 请求 2.04 → 1.17 ms（−43%）、5 请求 3.40 → 1.47 ms（−57%）；TP4 3 请求 1.48 → 1.25 ms（−16%）。精度 GSM8K 1319 题 5-shot = 0.976。",
+      "cost": "更早进入 balanced full-attention 路径会改变请求的 batch 组成（3 个请求就要凑齐验证），在短上下文里可能反而变慢（PR 只给了长上下文 AgentX 场景的数字）。",
+      "pitfalls": {
+        "hit": "长上下文 AgentX 场景下 verify step 耗时长（TP8 5 请求 3.40 ms），原因是 balanced full-attention 迟迟凑不够请求数（TP8 要 6 个、TP4 要 4 个）。",
+        "fix": "升级含 PR 60823 的版本；短上下文场景需自行复测（PR 只给了 190–255K token 的长上下文数字）；对照时用同一 verify step 总时间口径，而不是端到端 tok/s。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/sgl-project/sglang/pull/60823",
+      "status": "建议试"
+    },
+    {
+      "line": "nvidia",
+      "family": "other",
+      "name": "SGLang #60659 · 修 post-capture MLA backed view（DeepSeek-V3 FP4 的 EAGLE MTP 用例不再 OOM，KV 容量 +28.2%）",
+      "mechanism": "test/registered/spec/eagle/test_deepseek_v3_fp4_mtp_small.py（Weekly Test Nvidia，4×B200）自 PyTorch 2.15 / CUDA 13.4 升级后持续 OOM：fraction 分配下 CUDA graph capture 前已占约 50 GB KV，capture draft decode CUDA graph 时跑 FlashInfer autotuning（trtllm_bf16_moe / dense_bf16_gemm_warp_splitk，expandable_segments:True）只剩约 22.5–24 GB。开 --cuda-graph-backend-prefill breakable 启用 post-capture 自动 KV 尺寸后，暴露 FP8 MLA KV pool 的两个 VMM view bug：breakable prefill graph capture 与 post-capture transient replay 阶段只在 flashinfer_autotune.py 进入 backed_prefix_view、没在 PrefillCudaGraphRunner._capture() 与 post_capture_transient.py 进入 → CUDBG_EXCEPTION_WARP_MMU_FAULT；finalize 后 MLATokenToKVPool._finalize_backing_tokens() 只映射到 final_num_tokens + page_size、没把 kv_buffer 视图从 VA 上界裁到 final_rows → 服务期整 buffer cast 触碰未映射尾页；另修 get_post_capture_buffer_spans() 的 tuple 解包 bug。改法：新增默认 no-op 的 KVCache.backed_prefix_view()、HybridLinearKVPool 委托、MLATokenToKVPool 重入实现；finalize 时把 kv_buffer 视图裁到 [:final_rows]（保留 data_ptr() 以兼容已捕获的 CUDA graph）。",
+      "engine": "SGLang（EAGLE MTP + DeepSeek-V3 FP4 + post-capture 自动 KV 尺寸 + breakable prefill graph）",
+      "versions": "SGLang PR 60659（[Fix] mem_cache: Fix post-capture MLA backed views and enable auto KV sizing in DeepSeek-V3 FP4 MTP test），merged 2026-12-23T01:06:39Z；head 96a19aaf9f9；硬件 4×B200（Weekly Test Nvidia CI）",
+      "config": "CI 命令 /rerun-test registered/spec/eagle/test_deepseek_v3_fp4_mtp_small.py（run 51199899563）；测试用例新增 --cuda-graph-backend-prefill breakable 以启用 post-capture 自动 KV 尺寸",
+      "gain": "PR 自报一手实测（4×B200 CI run 51199899563）：post-capture KV cache 61.36 GB（1,874,496 token，比之前 1,462,272 多 28.2%），avail mem 3.56 GB；test_a_gsm8k score 0.97（门限 >0.94）、avg_spec_accept_length 3.12（门限 >2.7）；test_bs_1_speed acc_length 3.08、328.20 token/s（门限 >150）。修复前该用例自 PyTorch 2.15/CUDA 13.4 升级起持续 OOM（CI run 49044372148、50557636736）。",
+      "cost": "改动集中在 MLA FP8 KV pool 的视图管理与 post-capture 路径；后处理裁剪视图必须保留 data_ptr() 以免破坏已捕获的 CUDA graph；该用例改为 breakable prefill 后 prefill 行为与常规路径不同。",
+      "pitfalls": {
+        "hit": "4×B200 上跑 DeepSeek-V3 FP4 + EAGLE MTP 定期用例直接 OOM，以为是显存不够或 autotune 太吃显存——实际是 breakable prefill + post-capture 路径下 MLA FP8 KV pool 的 VMM 视图没裁到 final_rows，capture 时触碰未映射页（CUDBG_EXCEPTION_WARP_MMU_FAULT）。",
+        "fix": "升级含 PR 60659 的版本；跑 registered/spec/eagle/test_deepseek_v3_fp4_mtp_small.py 验证（修复前 OOM，修复后 KV 61.36 GB、accept 3.12）；注意 PyTorch 2.15 / CUDA 13.4 之后的 VMM 行为差异。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/sgl-project/sglang/pull/60659",
+      "status": "建议上"
+    },
+    {
+      "line": "nvidia",
+      "family": "draft",
+      "name": "SGLang #60701 · DFlash 的 attention eviction 不再越过 grammar 终止点（避免多接受 token）",
+      "mechanism": "attention eviction 丢弃历史之后，recurrent state 无法回退到更早的 grammar 停止点，于是一次 DFLASH verify 即使第一个 token 就结束 grammar，也可能接受多个 token。改法：把 eviction 行 clamp 到现存 token/stop 限制内的第一个 grammar 终止点，回滚临时 probe、grammar 推进留给 host 处理；已终止的 matcher 跳过 probe，以免回滚把已提交的 token 抹掉。",
+      "engine": "SGLang（DFlash drafter + attention eviction + grammar 约束解码）",
+      "versions": "SGLang PR 60701（[Fix] dflash: Stop attention eviction at grammar termination，合并栈 #60702→#60701→#60700→#60699→#60698→#60697→#60696→#60695→#60694），merged 2026-12-23T09:19:34Z；改动集中在 dflash 路径与 attention eviction",
+      "config": "无新增命令行开关；验证用仓库内 attention eviction 与 speculative grammar 套件",
+      "gain": "PR 自报一手实测：attention eviction 与 speculative grammar 套件 40 tests / 26 subtests 通过（CPU）；仓库级 Ruff、git diff --check、Cookbook 配置检查与 157 个 Cookbook 测试通过。未做 DFLASH 服务运行，也没有吞吐测量。",
+      "cost": "只影响带 grammar 约束且触发 attention eviction 的 DFlash 场景；eviction 行被 clamp 到更早的终止点，意味着这部分历史不再被复用，接受率可能略降（PR 未给数字）。",
+      "pitfalls": {
+        "hit": "带 grammar 约束的 DFlash 请求，一次 verify 里第一个 token 就该结束 grammar，却接受了多个 token；原因是 attention eviction 丢历史后 recurrent state 回不到更早的停止点。",
+        "fix": "升级含 PR 60701 的版本；注意该 PR 没有服务端吞吐数据，收益主要是正确性；回归跑仓库的 attention eviction 与 speculative grammar 套件（40 tests / 26 subtests）。"
+      },
+      "evidence": "A",
+      "url": "https://github.com/sgl-project/sglang/pull/60701",
+      "status": "建议试"
+    },
+    {
+      "line": "nvidia",
+      "family": "draft",
+      "name": "TRT-LLM #24115 · SM103 上加速 DSpark draft 的 attention、head 投影与 accept 准备（kernel 快 24~80%，端到端无一致增益）",
+      "mechanism": "针对 SM103 上的四个 DSpark draft 解码操作做加速：(a) 单 token query 超过普通 attention kernel 首波容量时，128 个历史 token 分两个 64-key tile 处理（要求 64 heads 与 128-token 页）；(b) BF16 add-base argmax tile 扩到 256 行；(c) 严格接受与生成准备在 ≥64 请求、draft 长度 1 或 3 时跨 CTA 并行；(d) 合资格的 local attention-DP MoE 更新折进下一个 mHC 边界（≤1023 行）或最终 collapse+RMSNorm（≤1536 行）。无新增环境变量与 native op。",
+      "engine": "TensorRT-LLM（DSpark draft on SM103 / GB300）",
+      "versions": "TRT-LLM PR 24115（[perf] Accelerate DSpark draft attention, head projection and accept preparation on SM103），merged 2026-12-23T16:31:43Z；硬件 8×GB300；AgentX 32K context 基线 a368971f0f7、8K 反序对比 c0a04912a7c",
+      "config": "GB300 端到端用 AgentX 32K context recipe；kernel 基准用合成输入、两实现交替各留 10 sample、取中位 CUDA graph 延迟；QA 标注未测 native Stage0 operator（#23932）、无 B300 timing host",
+      "gain": "PR 自报一手实测（GB300，中位 CUDA graph 延迟）：K64 attention B256 −24.2% / B512 −19.7% / B768 −24.1%；Accept and prepare −51.7% / −73.7% / −79.9%；BF16 add-base head −9.2% / −5.3% / −6.4%；Dense final boundary −7.7% / −36.5% / −34.1%。MPS 限 148 SM 时 K64 在 256/304/512/768 请求下中位延迟 −24.3%/−22.7%/−18.4%/−23.7%；152-SM 设备上 15 组对比输出全部一致。测试：GB300 25 passed（114.19 s），新进程再跑 25 passed（29.99 s），CPU 标记的 DSpark attention 测试 90 passed，另有 82 个 draft/attention/mHC 回归通过。",
+      "cost": "端到端收益不一致：AgentX 32K context 输出吞吐 +0.62% / +0.07%（baseline 自身差 0.55%），8K 反序对比 −1.12%；不同 base commit 无法隔离 context cap 变量。kernel 级提速没有转化为稳定的端到端提速。",
+      "pitfalls": {
+        "hit": "看到 DSpark draft 的 kernel 提速 20~80% 就期待端到端同等收益——实测端到端只有 +0.6% 甚至 −1.1%，因为 draft 侧只占整步耗时的一部分，且 batch/上下文分布决定能不能吃到 kernel 优化。",
+        "fix": "评估时必须同时看 kernel 中位延迟与端到端吞吐两组数字（PR 自认无一致端到端提速）；区分 MPS 限 148 SM 与 152 SM 两种配置下的差距；QA 提醒 native Stage0 operator（#23932）未测。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/NVIDIA/TensorRT-LLM/pull/24115",
+      "status": "仅压测"
+    },
+    {
+      "line": "nvidia",
+      "family": "draft",
+      "name": "TRT-LLM #24142 · GDN replay 支持 draft 长度调度（不同 batch 可用不同 draft 长度，含 zero-draft 步）",
+      "mechanism": "GDN 模型在启用 replay（TRTLLM_USE_GDN_REPLAY=1）时支持 draft_len_schedule：不同 batch size 可用不同 draft 长度，甚至包含 zero-draft 步。改动要点：把 active width 与 allocated capacity 分离（replay buffer 保留最大容量，每一步用当前 draft 长度 + target token）；宽度处理跨 backend 共享，metadata、replay 与 state 更新保持一致；支持三条 GDN 路径（原始 MTP replay、Triton cached replay、fused verification，fused verification 还需在 warmup 为各个调度宽度预编译 tcgen05 kernel）；zero-draft 步也要正确提交 target 的 recurrent state（模型集成含 Qwen4Exp commit hook）。FlashInfer backend 不在本次范围（需改 kernel），V2 modeling 亦不支持显式调度，V1 路径不变。",
+      "engine": "TensorRT-LLM（GDN replay + MTP/EAGLE 系 draft + fused verification）",
+      "versions": "TRT-LLM PR 24142（[feat] Support draft length scheduling with GDN replay），merged 2026-12-22T22:33:38Z；head 4647eae0087d0d9fbdada3ef80d644e3516ac8f7；base 5633007666b3",
+      "config": "环境变量 TRTLLM_USE_GDN_REPLAY=1 打开 replay；draft_len_schedule 提供每 batch 的 draft 长度；gdn_mtp_replay 新增 history_window 参数，容量低于 HMAX + T 会直接拒绝（cap 18 报 ValueError、cap 19 通过）",
+      "gain": "PR 自报（官方源码与测试，无端到端性能数字）：新增 test_gdn_replay_batch_schedule（变化 draft 长度、共享 replay 历史、state commit、CUDA graph replay）、test_batch_scheduled_replay_and_commit（原始 MTP replay 路径）、test_gdn_mtp_zero_draft_step_commits_target_state（禁用 drafting 时仍提交 target state）。Dev/QA 复核结论为 coverage verdict: needs follow-up：两个 compute job 未收集到 runtime 测试（native build 缺 trtllm::engram_adp_hash_exchange 与 trtllm::csa2_fp4_paged_sparse_mqa_logits_sm103），SM107 路径仅交叉编译未执行（SM107 用 stream ordering 而非 PDL）。",
+      "cost": "启用调度后需要为每个调度宽度预编译 tcgen05 kernel（fused verification），启动时间上升；replay buffer 仍按最大容量分配显存。FlashInfer backend 与 V2 modeling 不支持。",
+      "pitfalls": {
+        "hit": "给 GDN 模型配了 draft_len_schedule 却发现 FlashInfer backend 或 V2 modeling 下不生效——这两条路径本 PR 明确不支持；或 gdn_mtp_replay 报 ValueError，原因是 history_window 容量必须不小于 HMAX + T。",
+        "fix": "只用 TRTLLM_USE_GDN_REPLAY=1 的 V1 路径 + MTP/Triton cached replay/fused verification；调用 gdn_mtp_replay 时显式传 history_window 并保证容量 ≥ HMAX + T（cap 18 报 ValueError、cap 19 才通过）；注意 CI 未覆盖 runtime，SM107 也未实机执行。"
+      },
+      "evidence": "A",
+      "url": "https://github.com/NVIDIA/TensorRT-LLM/pull/24142",
+      "status": "实验性"
+    },
+    {
+      "line": "nvidia",
+      "family": "other",
+      "name": "TRT-LLM #24171 · 分离部署下传输分布式 target KV 与分窗 draft heads",
+      "mechanism": "分离部署里同一份 prompt 可能需要两套布局：DKV 把每个 target page 指派给唯一的 context rank，而 windowed drafter 把 head 分到各 rank、每个本地 head 保留完整窗口。例：Helix worker 有 8 个 attention-DP 组 × 4 个 CP rank，只有一个组服务该请求；16 个 draft head 时 CP rank 2 需要 head 8–11，若把 32 个 rank 当成一个 head 组，就会选错 head 或读过源缓冲，NIXL 随即拒绝传输。改法：每个 context rank 发送自己拥有的 target page（CP1 接收者收齐所有 owner 的 page）；manager 声明 draft head group 与物理 page 索引；worker mapping 决定 recurrent state 是复制还是分片；两端在传输前校验 page 大小、窗口长度与 head 范围；Ulysses context rank 跨 tensor/context parallel rank 达成就绪，Helix + attention DP 需单 pipeline stage；Python transceiver 支持本地 Helix head 分片，C++ transceiver 仍拒绝本地分片与 Ulysses。另加开关 TRTLLM_DISAGG_ROLE=context 与 TLLM_DISAGG_CTX_ONLY_SKIP_GEN_SYNC=1（默认关），让纯 context worker 跳过 generation admission/receive/cancellation 集合通信。",
+      "engine": "TensorRT-LLM（disaggregated serving + DKV + windowed drafter + Helix/Ulysses）",
+      "versions": "TRT-LLM PR 24171（[feat] Transfer distributed target KV and windowed draft heads in disaggregated serving），merged 2026-12-23T04:01:39Z；head 74bfbff0a6bc1ee03d2314901ed2ea504a1e4823；依赖 PR 23726（并行布局与 cache 尺寸）、PR 24110（DKV page 归属）；测试容器用 1.4.0rc7.dev202612120007 的 native 库",
+      "config": "环境变量 TRTLLM_DISAGG_ROLE=context、TLLM_DISAGG_CTX_ONLY_SKIP_GEN_SYNC=1（必须每个 executor rank 都设）；provider 需声明 draft 布局并把 ledger slot 映射到物理页；Helix + attention DP 只支持单 pipeline stage",
+      "gain": "PR 自报（官方源码与 CPU 测试，GPU/多机未验证）：聚焦 CPU 套件 1800 passed（14.15 s），三个新测试模块 51 例合计 0.083 s；55,056 次传输模拟比较全部匹配（7 种布局，draft buffer 1/4/8/16 物理页/块）；初次全量跑 5036 passed / 134 skipped / 5 failed，其中 test_openmpi_subcommunicator_abort_also_terminates_other_executor_in_job 在未改动的 base 9cab3d4675 上同样失败。仅「不兼容 peer」用例在 1×B200 上跑过（14.13 s，3 例全过）。",
+      "cost": "依赖两个前置 PR（#23726、#24110）都落地才能启用 provider；Helix/Ulysses 场景 C++ transceiver 仍不支持；纯 context worker 跳过集合通信会与旧的 cancellation 路径耦合；GPU 传输、多节点精度与性能均未验证。",
+      "pitfalls": {
+        "hit": "Helix/Ulysses 的分离部署里 windowed drafter 传输被 NIXL 拒绝——把 32 个 rank 当成一个大 head group 会选错 head 或读过源缓冲；或混合模型里同一 prompt 需要 DKV 与分窗两套布局而现有代码只支持一套。",
+        "fix": "先确认 #23726 与 #24110 都已合入再启用 provider；Helix + attention DP 只能用单 pipeline stage；C++ transceiver 仍拒绝本地 Helix 分片与 Ulysses，需按运行时选择 Python 或 C++ 路径；纯 context worker 跳过集合通信必须所有 executor rank 同时设 TRTLLM_DISAGG_ROLE=context 与 TLLM_DISAGG_CTX_ONLY_SKIP_GEN_SYNC=1。"
+      },
+      "evidence": "A",
+      "url": "https://github.com/NVIDIA/TensorRT-LLM/pull/24171",
+      "status": "实验性"
+    },
+    {
+      "line": "nvidia",
+      "family": "draft",
+      "name": "TRT-LLM #24027 · Muse Spark Open 官方部署指南更新 DFlash2 drafter 实测（24 会话吞吐 +51%）",
+      "mechanism": "nvidia/Muse-Spark-Open-816B-A42B-DFlash2 在 HF Hub 于 2026-10-28 换了新权重，部署指南里的 DFlash2 数字仍是旧 checkpoint（2026-10-16）测的；本 PR 用当前 checkpoint 在同一台机器、同一 build 上重测有/无 drafter 两组，并把指南里「48 会话吞吐配方不要加 drafter」的建议删除，改为提示 48 会话已接近容量（接受长度从 2.8 掉到 2.5 会抹掉收益并把 TTFT p50 推到 7.6 s）。指南同时点明所测 drafter revision（22e2669e）与 build（4b604a2ad7）。",
+      "engine": "TensorRT-LLM（Muse Spark Open 816B-A42B + DFlash2 drafter）",
+      "versions": "TRT-LLM PR 24027（[TRTLLM-18609][doc] Muse Spark Open: DFlash2 numbers for the updated drafter），merged 2026-12-22T23:03:38Z；head 0d998a4ca28c1ebdf723848e8d02e3cc951bbcdd；硬件 1×GB300 NVL 节点（4 卡）；build release:1.4.0rc7.dev202612120007",
+      "config": "8K/1K benchmark 用指南里的 Benchmarking Performance 循环（推荐配置：带 DFlash2 overlay、不开 guided_decoding_backend）；AgentX 用 agentic recipes 跑 20 分钟；接受长度在 SPEED-Bench coding prompts 上测（temperature 0 与 1.0）",
+      "gain": "官方部署指南自测数据（PR 自报）：8K/1K 输出 tok/s（TTFT p50 / TPOT p50）——无投机 c1 116（0.23 s / 8.4 ms）、c32 1,349（0.88 s / 22.7 ms）、c256 2,942（0.98 s / 84.0 ms）；旧 drafter c1 215、c32 1,679、c256 2,966；新 drafter c1 266（0.24 s / 2.7 ms）、c32 1,918（0.68 s / 13.4 ms）、c256 3,126（27.6 s / 45.1 ms）。接受长度：temperature 0 时 4.3 token/step、temperature 1.0 时 3.5（旧 checkpoint 同 prompt 下 temperature 1.0 只有 3.3）。AgentX（total tok/s/GPU、TTFT p50/p90、平均接受长度）：24 session 无投机 16,367（1.0/3.3 s）、旧 drafter 22,717（1.4/2.9 s、2.62）、新 drafter 24,698（1.4/2.6 s、2.87）；48 session 无投机 27,741（1.2/2.9 s）、旧 drafter 27,519（7.6/16.8 s、2.53）、新 drafter 34,036（2.1/4.1 s、2.77），复跑 34,332（2.1/4.0 s、2.79）。",
+      "cost": "256 并发时 server 已到容量，TTFT p50 达 27.6 s；48 会话下新 drafter 虽把吞吐拉高 23%，但接受长度一旦降到 2.5 就抹掉收益并把 TTFT p50 推到 7.6 s（服务接近满载）。本 PR 只改文档，无代码变更；CI 有 4 个 main L0 MergeRequest pipeline 失败（#77855/#77868/#77904/#77911）但无失败细节，CodeRabbit 也未复现这些数字。",
+      "pitfalls": {
+        "hit": "照着旧的 Muse Spark Open 部署指南数字做容量规划——旧 drafter 在 48 会话时几乎不涨吞吐（27,519 vs 27,741 tok/s/GPU）且 TTFT p50 恶化到 7.6 s，于是当年给出的建议是「48 会话吞吐配方不要加 drafter」，现在这份建议已经过时。",
+        "fix": "以 PR 24027 更新后的指南数字为准，并核对 drafter revision（22e2669e）与 build（4b604a2ad7）；接受长度低于 2.8（2.5）时收益消失，必须纳入容量模型；数值来自单台 GB300 NVL 节点，迁移到其它拓扑要重测。"
+      },
+      "evidence": "A",
+      "url": "https://github.com/NVIDIA/TensorRT-LLM/pull/24027",
+      "status": "建议试"
+    },
+    {
+      "line": "nvidia",
+      "family": "other",
+      "name": "TRT-LLM #24066 · MegaMoE 的低精度 combine 与投机 draft 的 BF16 约束（FP4 combine 下接受长度不变，显存要按两套算）",
+      "mechanism": "内置 MegaMoE backend 之前忽略 moe_config.use_low_precision_moe_combine。改法：默认仍是 false（bf16）；置 true 时 target 用 16 个 FP4 值配一个 BF16 scale（16e2m1xbf16），最终输出仍是 BF16；MEGAMOE_COMBINE_FORMAT 可在支持的目标上覆盖为 bf16 / 32e4m3xe8m0 / 16e2m1xbf16，必须在所有 EP rank 上一致。关键约束：投机 MegaMoE draft 一律用 BF16，即使有 override —— loader 给 draft config 打标记并为内嵌 MegaMoE MTP 拷贝一份 config，其他 backend 保留引擎设置；target 与 draft 不能跨格式复用 buffer，provider 与 tuning scratch key 都含格式。SM103 的两个 DeepSeek V4.1 attention-DP builder 支持该开关；SM107 上 MEGAMOE_UGPU_LAYOUT=expert_half 与 n_split 仍保持 BF16（本地化 generation kernel 缺 scale buffer 与传输路径）。",
+      "engine": "TensorRT-LLM（MegaMoE + DSpark-3/DSpark-5 投机 draft + DeepSeek V4.1 Flash / Kimi K3）",
+      "versions": "TRT-LLM PR 24066（[feat] MegaMoE: wire MoeConfig.use_low_precision_moe_combine to 16e2m1xbf16 and keep speculative draft in BF16），merged 2026-12-22T09:02:40Z（上一期窗口外、本期补入，库内无重复）；head 9b11f91f164；硬件 8×GB300 / 16×GB300；lm-eval 0.4.10",
+      "config": "moe_config.use_low_precision_moe_combine: true 或环境变量 MEGAMOE_COMBINE_FORMAT=bf16/32e4m3xe8m0/16e2m1xbf16（所有 EP rank 必须一致）；量化 combine 要求有一个 shared expert，且 hidden 与 intermediate 宽度能被 128 整除；SM103 的 V2 fusion 要求 hidden 宽度与 2×intermediate 宽度能被 512 整除（否则另设 moe_config.megamoe_fuse_shared_expert: false）",
+      "gain": "PR 自报一手实测（GSM8K 全部 1319 题、5-shot、greedy、同一批 GB300）：DeepSeek V4.1 Flash NVFP4 DEP8 + DSpark-3 BF16 1225 (92.87%) vs FP4 1225 (92.87%)（错→对 37 / 对→错 37）；1017 plain BF16 1218 (92.34%) vs FP4 1215 (92.12%)（37/40）；1017 chat BF16 1261 (95.60%) vs FP4 1268 (96.13%)（13/6）；Kimi K3 NVFP4 DEP16 BF16 1266 (95.98%) vs FP4 1269 (96.21%)（20/17）。接受长度：September checkpoint BF16 2.9001 vs FP4 2.9023（门限 2.7405）；1017 plain 2.9578 vs 2.9282（3 题差，McNemar p=0.820）；1017 chat 3.2355 vs 3.2307（7 题差，p=0.167）。DEP16 吞吐：DeepSeek DSpark-5 90.98% (BF16) vs 90.07% (FP4)，输出 5604 → 5428 tok/s；Kimi 95.00% vs 94.92%，729 → 737 tok/s。",
+      "cost": "target 走 FP4 combine 时显存要按两套算：V4 Pro NVFP4 DEP4 的 CPU kernel 布局查询给出共享 BF16 537.01 MiB/rank vs FP4+BF16 draft 770.83 MiB/rank；1017 DEP8 里每 rank 的 BF16 DSpark-3 draft 占 571.22 MiB，target 从 972.73 MiB 降到 426.17 MiB。FP4 combine 减少 combine 载荷（0.625 byte/value vs FP8 的 1.03125）但换数值精度；作者自述在 DEP16 上看到分数下降且无一致提速，建议除非有实测依据否则保持 BF16。",
+      "pitfalls": {
+        "hit": "以为 moe_config.use_low_precision_moe_combine 开了就能让 target 与投机 draft 一起走 FP4 —— 投机 MegaMoE draft 一律强制 BF16，target 与 draft 不能跨格式复用 buffer；或者在 SM107 上打开后发现仍是 BF16。",
+        "fix": "MEGAMOE_COMBINE_FORMAT 只对 target 生效且所有 EP rank 必须一致；显存预算按「FP4 target buffer + 完整 BF16 draft buffer」两套算（V4 Pro DEP4：537.01 → 770.83 MiB/rank）；SM107 的 MEGAMOE_UGPU_LAYOUT=expert_half 与 n_split 仍强制 BF16；量化 combine 要求恰好一个 shared expert 且宽度能被 128 整除。精度上 FP4 与 BF16 的接受长度差异不显著（2.9001 vs 2.9023），但作者在 DEP16 上见过分数下降。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/NVIDIA/TensorRT-LLM/pull/24066",
+      "status": "仅压测"
+    },
+    {
+      "line": "nvidia",
+      "family": "other",
+      "name": "TRT-LLM #21338 · trtllm-bench 按投机解码配置选 EOS 默认值（修投机基准跑过 EOS 的口径错误）",
+      "mechanism": "延迟基准读的是 RuntimeConfig.decoding_config.decoding_mode（get_settings 把它留在 NONE），而不是 LLM 实际的 speculative 配置；吞吐基准则默认 --eos_id 为 −1。结果是投机基准一律跑过 EOS —— 实测投机吞吐平均只产出 5.75 个 token，而非投机能产满 512 个。改法：吞吐与延迟共用 resolve_end_id，投机解码尊重 tokenizer 的 EOS、非投机忽略 EOS，省略 --eos_id 时自动选择，显式值（含 −1）优先；把已有的 Prometheus 投机配置摘要通过 /v1/models 的 ModelCard.metadata.speculative_config 暴露（无投机时为 null），serving 基准据此自动选择，新增 --ignore-eos / --no-ignore-eos 显式开关；分离部署下从 generation worker 轮流取 model card，token 统计仍用 context worker。",
+      "engine": "TensorRT-LLM（trtllm-bench / benchmark_serving + EAGLE3 投机解码）",
+      "versions": "TRT-LLM PR 21338（[nvbugs/6226287][fix] Pick EOS handling from speculative decoding in trtllm-bench and benchmark_serving），merged 2026-12-23T03:02:37Z；merged source 2f63bc23d3、native 8b895486ff；GPU 验证硬件 1×L40S；模型 Llama-3.1-8B-Instruct + Eagle3 draft（max_draft_len: 3）；本 PR 的 CPU 校验 465 cases 通过（280.90 s）、31 个 EOS 用例与 19 个 iteration-logging 用例全过",
+      "config": "speculative throughput 默认（自动按 speculative_config 选 EOS）；--eos_id -1 保留旧行为；serving 侧 --ignore-eos / --no-ignore-eos 显式覆盖；自动选择依赖 OPENAI_API_KEY 与 5 秒超时的 metadata 发现",
+      "gain": "PR 自报一手实测（1×L40S，Llama-3.1-8B-Instruct + Eagle3 draft，每组 32 条请求、512-token 预算）：投机吞吐默认 5.75 平均输出 token（修前跑到满 512）、非投机吞吐默认 512；--eos_id -1 时投机吞吐 512（保留旧行为）；投机延迟默认 5.5、非投机延迟默认 512；serving 侧 Eagle3 默认每请求 2–51 token、--ignore-eos 时每请求 512、普通 server 默认 512、--no-ignore-eos 时 2–51。/v1/models 对投机 server 返回 Eagle3 metadata、普通 server 返回 null speculative configuration。",
+      "cost": "行为变更：投机吞吐默认尊重 EOS 后，输出长度、吞吐与历史性能基线都会变（旧的投机基准数字是在「跑过 EOS」的口径下测的，不能直接对比）；用 --eos_id -1 可保留旧口径。分离部署与 FP4/多卡性能未在本次复验。",
+      "pitfalls": {
+        "hit": "TRT-LLM 的投机解码 benchmark 数字异常低（平均只出 5.75 个 token 而非 512），以为是投机没生效——其实是基准默认忽略 EOS、请求被 EOS 之后的采样逻辑截断，历史上的投机基线数字口径与修复后不一致。",
+        "fix": "升级含 PR 21338 的版本；对比新旧基线时统一口径（修后默认尊重 EOS，要复现旧数字加 --eos_id -1）；serving 侧显式用 --ignore-eos / --no-ignore-eos，不要依赖自动发现（依赖 /v1/models 的 metadata，缺 metadata 时会回退到旧的 honor-EOS 行为）。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/NVIDIA/TensorRT-LLM/pull/21338",
+      "status": "建议上"
+    },
+    {
+      "line": "nvidia",
+      "family": "other",
+      "name": "ROCm/ATOM #4664 · 无损采样 draft 改用指数竞速免 top-n（ITL −1.5~1.9%，精度反升）",
+      "mechanism": "ATOM_SPEC_LOSSLESS_SAMPLING=1 在 DSv4.1-Flash TP8 decode c1 上比关掉贵约 7% ITL（#4618），剩余开销主要来自 draft 侧的 top-n 选择：每个 draft 位置对各 vocab shard 跑 radix top-n select、跨 rank 推候选、owner 再选一次（c1 约 24 µs/位置）。本 PR 加一个完全跳过选择的 draft（spec_sampling/draft/race_sample.py）：q = softmax(logits / T) 全词表、draft 侧不做 top-n/top-k/top-p，verify 仍按 target p 过滤；用指数竞争（max-relative exponential race）抽样 x = argmax((l − M)/T − log E)，E ~ Exp(1) 由 Philox 产生、key 为 (seed, position, row, global id)；每个 TP rank 在同一次 launch 里与 Markov GEMV 一起竞速自己那份 shard，rank 间用加 (m − M)/T 合并；每个位置后 all-gather 一条 8-word 记录，各 rank 算出同一 winner、M、log Z 与 q(x)。verify 侧（spec_sampling/verify/race_verify.py）ratio_verify 不变，对 raced 请求改用稠密 q 重新裁决。",
+      "engine": "ROCm/ATOM（DSpark draft + 无损采样 + TP8）",
+      "versions": "ROCm/ATOM PR 4664（[Perf][Spec] Lossless draft by an exponential race, no top-n (TP, small batch)），merged 2026-12-23T09:04:43Z；硬件 8×MI355X（gfx950）；DSv4.1-Flash TP8、DSpark 5 drafts、FP8 KV、--level 0 开 CUDA graphs",
+      "config": "开关 ATOM_SPEC_LOSSLESS_RACE=0 关闭、ATOM_SPEC_LOSSLESS_RACE_MAX_BS 覆盖 batch 上限（默认 RACE_MAX_ROWS=16）、ATOM_SPEC_LOSSLESS_RACE_CUSTOM_GATHER=0 走 RCCL 而非 aiter 自定义 all-gather；shard 界限 RACE_REF_SHARD=16160 id（仅 TP8 武装，TP4/TP2 实测持平或更慢）；架构限定 gfx950（MI355X）",
+      "gain": "PR 自报一手实测（8×MI355X、DSv4.1-Flash TP8、强制接受长度 3.51、T=1 streaming、~900-token prompt、512 输出 token、每点 180 s 窗口、每臂一台新 server、--max-num-seqs 4、graphs 1-4）：race on ITL c1/c2/c4 = 2.558/2.560、3.082/3.083、4.204/4.209 ms；race off = 2.609/3.137/4.272；lossless off = 2.392/2.865/3.879 ms。race on vs race off：ITL −1.9%(c1)/−1.7%(c2)/−1.5%(c4)；TPOT race on 0.733/0.989/1.511、race off 0.748/1.005/1.531、lossless off 0.686/0.928/1.411。kernel 级（1×MI355X、TP8 shard 16160 id、5 drafts、profiler 均值 50 次 launch，µs/步）：top-n vs race 1 行 173/124、8 行 178/146、16 行 192/173、24 行 200/251、32 行 203/282、48 行 218/329、64 行 228/385（24 行起 race 反而更慢）。精度：gsm8k 3-shot、T=0.6、c8、1319 题，race on 0.9158 ± 0.0076 vs race off 0.9075 ± 0.0080（flexible-extract）。测试：CPU 163 passed、GPU 单卡 195 passed、multi_gpu TP2/4/8 42+61 passed、Philox key 变异测试 9 passed。",
+      "cost": "仅 ≤16 行的块走 race，更大走 top-n；race store 额外占 9.9 MiB/rank（DSv4.1 TP8）；仅 gfx950 验证过（peer buffer 的 system-scope flag 只有 MI355X 跑过）；batch 超过 16 行后 race 的 kernel 时间反而高于 top-n（24 行 251 vs 200 µs）。",
+      "pitfalls": {
+        "hit": "无损采样（ATOM_SPEC_LOSSLESS_SAMPLING=1）让 ITL 多花约 7%，追根发现是 draft 侧 top-n 选择（每位置每 rank 约 24 µs）；但直接改用 race 又会在 batch 变大时更慢。",
+        "fix": "用 race 时把 batch 控制在 RACE_MAX_ROWS=16 以内（ATOM_SPEC_LOSSLESS_RACE_MAX_BS 可调），且只在 TP8（shard 16160 id）下武装；TP4/TP2 与 gfx950 以外未验证；注意 kernel 级在 24 行以上 race 反而慢（251 vs 200 µs）。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/ROCm/ATOM/pull/4664",
+      "status": "建议试"
+    },
+    {
+      "line": "nvidia",
+      "family": "ngram",
+      "name": "ROCm/ATOM #4707 · Qwen3.8 的 FP8 PLE n-gram 表可与 MXFP4 checkpoint 混用（宿主内存 95.4→47.7 GiB）",
+      "mechanism": "Qwen3.8-Flash-Next 的 PLE n-gram 表（layer 2、16 个 n-gram head × 160 维、约 320M 行、128 个 checkpoint shard）是最大的张量；ATOM 把它放在 page-locked 宿主内存、每步通过 UVA 读所需行（_Qwen4ExpHostEmbedding、Mono 的 MonoPleEmbedding），所以它占宿主 RAM 而非 HBM。amd/Qwen3.8-Flash-Next-Quark-MXFP4 存 BF16 → 每实例 95.4 GiB page-locked 宿主内存；amd/Qwen3.8-Flash-Next-Quark-MXFP4-AttnFP8-PLEFP8 存 FP8 E4M3 + 一个 per-tensor weight_scale → 47.7 GiB，但那个导出同时量化了 MTP 层与 attention，且 config.json 未设 ple_embedding_dtype。本 PR 新增 tools/qwen38_ple_fp8/merge_ple_fp8.py 造混合 checkpoint：不含 n-gram shard 的 base 权重文件硬链接进输出（hub cache snapshot 只有相对符号链接，link(2) 不跟随，故取链接目标；跨文件系统则复制），输出不含任何符号链接；混放 shard 的两个 base 权重文件被重写剔除 shard；FP8 shard 与 scale 写入新的 ple-fp8-NNN.safetensors；config.json 顶层与 text_config 都加 \"ple_embedding_dtype\": \"float8_e4m3fn\"；index 保留 base 元数据但去掉 total_size。其余张量（含 BF16 MTP、attention、experts）保持 base 的。运行期无需改动：ple_embedding_dtype=float8_e4m3fn 让 Qwen4ExpNGramEmbedding 选 FP8 host 表，Mono 下 make_host_embedding 对 FP8 返回 None、Native _Qwen4ExpHostEmbedding(fp8=True) 持有该表。",
+      "engine": "ROCm/ATOM（Qwen3.8-Flash-Next Mono + PLE n-gram 表）",
+      "versions": "ROCm/ATOM PR 4707（[Qwen3.8] tools: serve the official FP8 PLE n-gram table with the MXFP4 checkpoint），merged 2026-12-23T08:53:22Z；head 6962a7db33edad879ea81fc72c54f2d6a4463ed2；硬件 MI355X（TP1、FP4 Mono）",
+      "config": "python tools/qwen38_ple_fp8/merge_ple_fp8.py --base /models/Qwen3.8-Flash-Next-Quark-MXFP4 --fp8-source /models/Qwen3.8-Flash-Next-Quark-MXFP4-AttnFP8-PLEFP8 --out /models/Qwen3.8-Flash-Next-Quark-MXFP4-PLEFP8mix（--base/--fp8-source 必须是本地目录，不是 hub id）；ATOM 侧另可用 --json-model-override-args 设置 ple_embedding_dtype（参考 SGLang MI355X recipe）；测试 pytest tests/test_qwen38_merge_ple_fp8.py",
+      "gain": "PR 自报一手实测（MI355X、TP1、FP4 Mono）：每个实例 pin 的宿主内存从 95.4 GiB 降到 47.7 GiB（n-gram 表），GSM8K 精度与 AgentX c24/c80 吞吐与 BF16 表在 run noise 内。工具在写盘前校验 shard 名一致、行确为 FP8、scale 存在且为 per-tensor、输出目录非空、base 文件名冲突、index 指向 checkpoint 外、base 权重在子目录、config.json 缺失或非对象等情形，拒绝时不留残留。",
+      "cost": "宿主内存省一半（95.4→47.7 GiB/实例），HBM 不变（表本来就在宿主内存）；FP8 表与 BF16 表在精度/吞吐上处于噪声内；混合 checkpoint 里 MTP 层仍是 BF16。",
+      "pitfalls": {
+        "hit": "Qwen3.8-Flash-Next 单实例要 pin 95.4 GiB page-locked 宿主内存（PLE n-gram 表按 BF16 存），并发多实例直接吃光宿主内存；想换成官方的 FP8 PLE 导出却发现它把 MTP 层和 attention 也量化了、config 里也没有 ple_embedding_dtype。",
+        "fix": "用 tools/qwen38_ple_fp8/merge_ple_fp8.py 把 base（MXFP4）与 fp8-source 本地目录混成新 checkpoint，输出 config.json 顶层与 text_config 都要有 ple_embedding_dtype=float8_e4m3fn；--base/--fp8-source 传本地目录而非 hub id；输出目录必须为空且工具拒绝后不残留，可安全重试。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/ROCm/ATOM/pull/4707",
+      "status": "建议试"
+    },
+    {
       "line": "ascend",
       "family": "other",
       "name": "vllm-ascend · 通用配置与 16 token 硬上限",
@@ -9090,8 +9486,98 @@
       "evidence": "A",
       "url": "https://github.com/vllm-project/vllm-ascend/pull/26975",
       "status": "建议上"
+    },
+    {
+      "line": "ascend",
+      "family": "eagle",
+      "name": "SGLang #40419 · 昇腾 GDN 投机验证的 SSM state dtype 必须是 BF16（否则首次 verify 直接挂）",
+      "mechanism": "昇腾上 GDN 投机验证走 sgl_kernel_npu.operators.attention.gdn.recurrent_gated_delta_rule（torch.ops.npu.recurrent_gated_delta_rule），该算子只支持 bf16 的 recurrent_state 与 intermediate_state（自 sgl-kernel-npu#808、#995）；而 mamba2_state_dtype() 默认 float32 —— 用 NEXTN/EAGLE 投机解码跑 GDN 混合模型（Qwen3.5 / Qwen3-Next）时，若不显式给 --mamba-ssm-dtype bfloat16 或 SGLANG_MAMBA_SSM_DTYPE=bfloat16，服务能起来但第一次 target verify 就挂。改法：把守卫从 MambaPool.__init__ 移到 python/sglang/srt/arg_groups/attention_hook.py 的 server-arg 解析，新增 _handle_npu_gdn_speculative_ssm_dtype(cfg, server_args)，在 handle_linear_attn_backend 里 ReplaySSM-spec dtype 解析之后、env 处理/内存预算/MambaPool 构造之前调用；作用域严格限定「昇腾平台 + 投机解码开启 + hybrid_gdn_config(model_config) is not None」，非投机、Ascend 950 FP32 运行、非 NPU 平台都不受影响。未显式指定且有效 dtype 非 bf16 时用 declare_resolution 声明 mamba_ssm_dtype=bfloat16（checkpoint 是 float32 时打 warning）；显式指定非 bf16（或 --enable-linear-replayssm-spec 选 float32）则启动即 raise ValueError。",
+      "engine": "SGLang 昇腾（NEXTN/EAGLE 投机解码 + GDN 混合模型 + NPU recurrent_gated_delta_rule）",
+      "versions": "SGLang PR 40419（[Fix][NPU] gdn: Resolve BF16 SSM state dtype for speculative verify），merged 2026-12-23T08:13:38Z；branch head d6375480b7、与 main 同步于 68aa558e6e5；硬件 Ascend 950DT 96GB HBM；CANN 9.2.0、torch_npu 2.10.0.post7、sgl_kernel_npu 2026.11.0.post4；模型 Qwen3.5-27B",
+      "config": "sglang serve --model-path Qwen3.5-27B --device npu --tp 1 --context-length 32768 --max-running-requests 4 --trust-remote-code --speculative-algorithm NEXTN --speculative-num-steps 3 --speculative-eagle-topk 1 --speculative-num-draft-tokens 4（环境变量 ASCEND_USE_FIA=1）；显式 dtype 用 --mamba-ssm-dtype bfloat16 或 SGLANG_MAMBA_SSM_DTYPE=bfloat16",
+      "gain": "PR 自报一手实测（Ascend 950DT）：显式 float32 → 启动即 ValueError: GDN speculative decoding on Ascend NPU requires --mamba-ssm-dtype bfloat16 (recurrent_gated_delta_rule only supports bfloat16 SSM states), got 'float32'.；SGLANG_MAMBA_SSM_DTYPE=float32 → ValueError: ... requires bfloat16 SSM states ..., got SGLANG_MAMBA_SSM_DTYPE='float32'.；不设时自动解析为 bfloat16 并正常服务：NPUGraph capture 完成（npu graph: True，target_verify=3.34 s、draft_decode=1.07 s、draft_extend=0.88 s），3 条请求全部正常，accept len 2.75–3.70、accept rate 0.58–0.90、稳态吞吐 93.12–126.60 tok/s。单测：本地 CPU 19 passed，Ascend 950DT 上 17/17（unittest 与 pytest）。",
+      "cost": "自动解析会把 SSM state 强制为 BF16，checkpoint 是 float32 时打 warning；显式选 float32 的用户从「运行时崩」变成「启动即报」，属于行为变更；作用域只覆盖昇腾 + 投机 + GDN 混合模型，其它配置不受影响。",
+      "pitfalls": {
+        "hit": "昇腾上用 NEXTN/EAGLE 跑 Qwen3.5 / Qwen3-Next 这类 GDN 混合模型，服务起得来、第一次 target verify 就挂（如 recurrent_gated_delta_rule 只支持 bf16 state，而 mamba2_state_dtype() 默认 float32）——容易误判成模型权重或 CANN 版本问题。",
+        "fix": "升级含 PR 40419 的版本后按需显式给 --mamba-ssm-dtype bfloat16 或 SGLANG_MAMBA_SSM_DTYPE=bfloat16（不设则自动解析为 bfloat16）；注意 ASCEND_USE_FIA=1、Ascend 950 FP32 运行不受该守卫影响；显式选 float32 会直接启动报错，这是期望行为。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/sgl-project/sglang/pull/40419",
+      "status": "建议上"
+    },
+    {
+      "line": "ascend",
+      "family": "draft",
+      "name": "vllm-ascend #26978 · 昇腾上优化 DFlash2 grouped convolution（算子快 35~58×，并发 8~32 吞吐 +8.6~12.7%）",
+      "mechanism": "合并 #26961 与 Qwen DFlash2 优化，保留一份 vllm::ascend_dflash2_grouped_conv 注册、一份 fake 实现与一个 Triton kernel。两个 tap 的 kernel 把每个系数广播到一组通道；每个 program 在一个 1024-channel tile 内复用通道 tile，遍历请求的所有行。复核后改动：请求宽度限制改为循环到 min(start + block_size, num_rows) 并每次展开两次迭代，去掉宽度白名单与单独 tail 特化（checkpoint 仍决定可生成的 draft 长度）；通道索引用二维偏移（group 与 channel），每 tile 只加载一次两个 base 向量；第一行跳过第二 tap（去掉 tl.where 的负零归一化，测试改为精确数值相等、允许任一符号零）；dispatch 靠 PrivateUse1 走 NPU，wrapper 检查 shape/device，输出 contiguous 由 kernel 推 row stride，row 数、请求宽度与四个输入 stride 不进特化 key。Ascend 的 DFlashGroupedConv 两侧投影都用此算子（含共享该层的 MLA 调用方）；两 tap、BF16 或 FP16、hidden size 能被 1024 整除且 group size 整除 1024 时选 tiled kernel，其余有效组合回落到上游 vLLM。",
+      "engine": "vllm-ascend（Qwen3.8 + DFlash2 drafter + Triton/Torch 算子）",
+      "versions": "vllm-ascend PR 26978（[Performance] Optimize DFlash2 grouped convolution on Ascend），merged 2026-12-23T02:02:44Z；joint commit 60b62ba53；对比 base 751fe4d00、vLLM d85892a64f；硬件 Atlas A3；模型 Qwen3.8-27B + z-lab/Qwen3.8-27B-DFlash2；TP4、BF16、7 proposals、greedy、seed 42、full decode ACL graphs、async scheduling、关 prefix caching",
+      "config": "压测：MT-Bench 前 32 条 first turn、thinking off、EOS 启用、256 token 上限，每并发每版 5 批 ×2 个 TP4 组共 10 批取中位；精度：GSM8K main split 1319 题；算子计时：1×A3、BF16、H=5120、2 taps、group 16、packed projection[:,1]、layer 0 attention conv 权重，20 次交错 graph replay、每次 50 call、32 请求下每 call 中位 µs；升级时需设新的 VLLM_CACHE_ROOT 重编 draft graph 缓存",
+      "gain": "PR 自报一手实测：吞吐 1 请求 107.47→107.91（+0.41%）、8 请求 473.91→514.50（+8.56%）、16 请求 718.24→772.70（+7.58%）、32 请求 1009.81→1137.93（+12.69%）；pooled base→PR 104.34→104.30 / 477.58→510.21 / 714.21→771.96 / 1011.73→1108.48；平均接受长度 2.596→2.543 / 3.990→4.011 / 4.073→4.089 / 4.088→4.097。GSM8K main split 两版均 1276/1319 (96.74%)（base 独对 3 题、PR 独对 3 题；2 个 base 与 6 个 PR 触长度上限）。算子计时（µs/call）：宽度 4 upstream 305.97 → 上版 8.98 → 本版 8.58（vs 上版 −4.43%、vs upstream 35.65×）；宽度 8 607.64→12.92→13.27（vs 上版 +2.74%、vs upstream 45.78×）；宽度 16 1211.91→24.65→22.82（−7.40%、53.10×）；宽度 32 2419.10→65.01→41.82（−35.67%、57.85×）。正确性：10 个真实 draft conv 模块 × 随机 BF16 激活 × 宽度 4/8/16/32 × batch 1/8/16/32 共 320 次比较、350,208,000 个 BF16 值与上游逐位相同（含 graph replay）；221 个 CPU 测试、15 个单卡 A3 测试通过。",
+      "cost": "只有两 tap、BF16/FP16、hidden size 与 group size 都能被 1024 整除时才走优化 kernel，其余回落上游 vLLM；原地升级必须设新的 VLLM_CACHE_ROOT 重编 draft graph 缓存，否则旧 graph 仍在用旧 kernel；模型级验证只在 A3 上用 Qwen DFlash2 做过，MLA 等共享层调用方没有单独端到端结果；30 次离线编译检查覆盖 Ascend910B1–B4、Ascend950PR_9579、Ascend950DT_9571，A2/A5 仅编译覆盖。",
+      "pitfalls": {
+        "hit": "升级后 DFlash2 吞吐没变——多半是还在用旧的 draft graph 缓存（必须重设 VLLM_CACHE_ROOT 重编），或该模型的 hidden size / group size 不能被 1024 整除而回落到了上游 kernel；或把 Qwen DFlash2 的优化外推到 MLA 等共享该层的调用方。",
+        "fix": "升级后设新 VLLM_CACHE_ROOT 重编 draft graph；确认 hidden size 与 group size 都能被 1024 整除以命中 tiled kernel（否则回落）；对照时区分「vs 上版」与「vs upstream」两套收益（宽度 8 上本版比上版还慢 2.74%）；A2/A5 只有编译覆盖，跨机型需自测。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/26978",
+      "status": "建议上"
+    },
+    {
+      "line": "ascend",
+      "family": "draft",
+      "name": "vllm-ascend #26258 · 昇腾 DFlash 权重与 QuaRot target 对齐（旋转折进共享投影）",
+      "mechanism": "Qwen DFlash 消费 target 的 auxiliary hidden states，而 QuaRot target 会旋转这些状态（无论 draft 是否自带 embedding 或 LM head）。做法：注册 DFlashDraftModel 的 Ascend 子类，在 vLLM 解析完层共享后调用已有 post_process hook；对浮点 FC 与 target 旋转，align_draft_weights 把旋转折进每个输入块（正交 R 时 (x @ R) @ (W @ R).T = x @ W.T），对齐成功的投影会打标避免二次旋转。helper 对每个词表层独立处理：保留 draft 自有层，任何共享层用 R.T 在 draft 基下从 target checkpoint 重建；target 权重与 draft token 映射不变。对齐替换共享 LM head 时，Ascend DFlash loader 清掉 target input cast 并把 logits processor 设成替换权重的 dtype；head 仍共享时保留 target cast。这是 releases/v0.34.0 上 #26218 的 main 分支对应物。",
+      "engine": "vllm-ascend（Qwen3.5 + DFlash drafter + QuaRot 旋转 target）",
+      "versions": "vllm-ascend PR 26258（[BugFix][SpecDecode] Align Qwen DFlash weights with QuaRot targets），merged 2026-12-23T11:09:16Z；对应 releases/v0.34.0 的 #26218（修法 commit 1ba4f17）；本地 mypy 1.11.1 + NumPy 2.3.5，Python 3.10/3.11/3.12 均通过（改动 8 个文件，全包 1120 文件也过）",
+      "config": "无新增命令行开关；行为由 post_process hook 自动触发（Ascend DFlash loader 注册子类）；测试 tests/ut/spec_decode/test_dflash_model_loading.py、test_dspark_model_loading.py::test_post_process_aligns_weights_without_modifying_target",
+      "gain": "PR 自报一手实测（CPU，PyTorch + stub vLLM 依赖）：32 种 DFlash 权重共享与旋转组合、4 次重复加载、4 种缺失/不支持投影情形全过；覆盖普通 DFlash 的 4 种所有权组合 × 有/无旋转 × PP 1/2 × 两种 LM head TP 设置，检查 target 权重不变；FP16 target + BF16 draft 复现了 compute_draft_logits 的 Half/BFloat16 错误，修好后一行 logits 与直接 BF16 投影一致；真实 Qwen3.5-397B 的 draft BF16 FC 权重与 target 旋转在 CPU 上与 release 修法 1ba4f17 对比，83,886,080 个元素完全一致，重复调用结果不变。Ruff、py_compile、git diff --check 通过。",
+      "cost": "只影响昇腾 DFlash 与 QuaRot 旋转 target 的组合；NPU 推理与接受率未测，留给 CI；本地全量 pytest 因缺 Transformers 被阻塞，运行时测试也留给 CI。",
+      "pitfalls": {
+        "hit": "昇腾上 Qwen DFlash + QuaRot 旋转 target 出来的 draft 质量异常——draft 消费的是被旋转过的 auxiliary hidden states，而 draft 权重没跟着旋转，等于在错的基里做预测。",
+        "fix": "升级含 PR 26258 的版本（对应 releases/v0.34.0 的 #26218）；校验方法：对齐后 draft 共享层与 target 的旋转基必须一致，且对齐只做一次（打标防二次旋转）；注意 CPU 上通过不代表 NPU 接受率已验证，接受率需在 950/A3 上实测。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/26258",
+      "status": "建议试"
+    },
+    {
+      "line": "ascend",
+      "family": "other",
+      "name": "vllm-ascend #24781 · 昇腾 spec_acceptance 运行时守卫加固（接受率不再虚高、矛盾阈值不再被接受）",
+      "mechanism": "三处加固 spec_acceptance.py，健康配置下行为不变：① check_one 里裸调 get_pp_group().is_last_rank，在没有初始化并行状态的上下文（直接调用者、单测 shell）会抛错，而同函数下面两行的 TP rank 检查已用防御式 runner_tp_rank 回退 → 包 try/except，解析 PP group 失败按 last rank 继续；② 双侧告警要求两轴都 low < high，但 schema 只校验单字段范围，写反的阈值（如 low_threshold=0.9 / high_threshold=0.5）会被静默接受 → _apply_detector_values 现在整体拒绝该更新（保留旧值），不再跑反向 detector；③ accepted_draft_tokens 被 clamp 到 draft_len，损坏的 accepted_token_num（超过 draft_len + 1）会把 acceptance_rate 顶到 1.0 以上并误触高侧阈值。",
+      "engine": "vllm-ascend（运行时守卫 spec_acceptance 指标）",
+      "versions": "vllm-ascend PR 24781（[BugFix][runtime_guard] spec_acceptance: harden pp-gate, thresholds, accepted clamp），merged 2026-12-23T02:25:55Z；测试 tests/ut/runtime_guard/test_detectors_and_kv.py",
+      "config": "无新增命令行开关；改动文件通过 py_compile、ruff check、ruff format --check",
+      "gain": "PR 自报一手实测（CPU torch 回放）：低侧告警在窗口滚入劣化步后触发并走 get_pp_group 抛错的回退；损坏接受数被 clamp、rate 上限 1.0；矛盾阈值整体拒绝、有效更新仍生效。本地未跑全量 pytest（Windows 开发机无 vllm/NPU 栈）。",
+      "cost": "只影响监控守卫自身，不改推理路径；矛盾阈值配置从「静默接受」变成「拒绝更新并保留旧值」，属于配置行为变更；无 vLLM/NPU 环境下无法跑全量回归。",
+      "pitfalls": {
+        "hit": "昇腾运行时守卫报的 acceptance_rate 超过 1.0，或 low/high 阈值写反后告警方向完全相反——前者是 accepted_token_num 损坏未 clamp，后者是 schema 只校验单字段范围导致反向配置被静默接受。",
+        "fix": "升级含 PR 24781 的版本；核对 accepted_draft_tokens 是否被 clamp 到 draft_len、acceptance_rate 是否 ≤1.0；写反的阈值配置现在会被整体拒绝（保留旧值），需改成 low < high 后再下发；单测用 tests/ut/runtime_guard/test_detectors_and_kv.py（无 NPU 环境时在 CPU 上回放）。"
+      },
+      "evidence": "B",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/24781",
+      "status": "建议试"
+    },
+    {
+      "line": "ascend",
+      "family": "other",
+      "name": "vllm-ascend #28019 · DeepSeek V4.1 Flash 的 A3 Prefill 示例关闭 DSpark draft 的 EPLB",
+      "mechanism": "在 DeepSeek V4.1 Flash 的两个 A3 系列 Prefill 命令（教程 5.3.1.2 标准 1P1D 的 Prefill 节点、5.4.2.2 带 Memcache KV cache pool 的 Prefill 节点）里设 \"draft_enable_eplb\": false，保留 target 模型的 --enable-eplb / --eplb-config，只对 DSpark draft 关闭 EPLB。950DT/950PR 与 A2 示例、A3 Decode 与共置命令不变。",
+      "engine": "vllm-ascend（DeepSeek V4.1 Flash + DSpark draft + EPLB，文档/配方修正）",
+      "versions": "vllm-ascend PR 28019（[Doc][v0.35.0rc] Disable DSpark draft EPLB in DeepSeek V4.1 Flash A3 Prefill examples），merged 2026-12-23T13:45:46Z；base 分支 releases/v0.35.0rc",
+      "config": "在 A3 Prefill 的 DSpark 配置里设 \"draft_enable_eplb\": false（target 侧仍用 --enable-eplb / --eplb-config）；对照 SGLang MI355X recipe 用 --json-model-override-args 设置同类字段",
+      "gain": "PR 自报（官方文档改动）：解析全部 16 个 DSpark 配置并与渲染示例比对，仅这两个 A3 Prefill 命令的 draft_enable_eplb 为布尔 false；严格 MkDocs 构建、15 个教程链接检查、git diff --check 通过。无运行时代码变更，NPU 测试留给 CI。",
+      "cost": "只改文档/示例，无运行时性能数字；对 DSpark draft + EPLB 在 A3 Prefill 上的真实代价，本 PR 未给数据。",
+      "pitfalls": {
+        "hit": "照着 DeepSeek V4.1 Flash 的 A3 Prefill 示例起服务时开了 EPLB，DSpark draft 侧出问题——A3 Prefill 场景下 draft 不该开 EPLB，示例之前没关。",
+        "fix": "按新版示例在 A3 Prefill 的 DSpark 配置里加 \"draft_enable_eplb\": false（target 侧保留 EPLB）；注意只影响 A3 Prefill 两条命令（教程 5.3.1.2 与 5.4.2.2），A3 Decode、共置、950DT/950PR、A2 示例不变；本 PR 无运行时数字，NPU 效果需自行验证。"
+      },
+      "evidence": "A",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/28019",
+      "status": "建议试"
     }
   ],
   "version": "v1",
-  "generated_at": "2026-12-23T02:57:14+08:00"
+  "generated_at": "2026-12-24T02:31:17+08:00"
 }
