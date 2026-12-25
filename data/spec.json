@@ -1,5 +1,5 @@
 {
-  "date": "2026-12-25",
+  "date": "2026-12-26",
   "items": [
     {
       "line": "nvidia",
@@ -7112,6 +7112,384 @@
       "status": "已验证"
     },
     {
+      "line": "nvidia",
+      "family": "other",
+      "name": "TensorRT-LLM #24551 · DSA 草稿元数据 H2D 改用每次调用独立 pinned 暂存（overlap 串数据 5/5→0/5）",
+      "mechanism": "CUDA graph 捕获之外，DSAtrtllmAttentionMetadata.prepare_for_draft_forward() 原先把 host_indexer_k_cache_block_offsets、host_block_table_expanded、host_slot_mapping_fp8、host_slot_mapping_scale 重绑到常驻 host_draft_* pinned buffer，并在 _prepare_inputs_event 记录后立刻发 non_blocking H2D；overlap 调度下第 t+1 轮会覆写第 t 轮尚未完成的 H2D DMA。改法是把四个非捕获 H2D 拷贝改为每次调用新建 pinned host 暂存（prefer_pinned()），交给 PyTorch 的 CachingHostAllocator 保持存活到拷贝完成；CUDA graph 捕获路径仍绑常驻 buffer 不变。",
+      "engine": "TensorRT-LLM",
+      "versions": "PR #24551 merged 2026-12-25T03:26:38Z；修 #24548；验证硬件 NVIDIA A10（SM86），隔离 stub harness 加载真实 DSACacheManager / DSAtrtllmAttentionMetadata / Indexer（1 次 cuBLAS warmup、backlog=200 个 4096×4096 BF16 matmul、5 轮）",
+      "config": "prefer_pinned()；CUDA graph 捕获路径行为不变",
+      "gain": "A10 overlap 场景：四个 host_draft_* buffer 被串改 5/5 轮 → 0/5；sentinel 保留 (False,False,False,False)→(True,True,True,True)；draft_indexer_k_cache_block_offsets Step A [100,101,102,103] 不再被 Step B 泄漏；draft_slot_mapping_fp8 前四值从 [846848,846976,847104,847232] 变为 [86528,86656,86784,86912]",
+      "cost": "每次调用新建 pinned 暂存（依赖 CachingHostAllocator，host 内存占用略增）；GPU02 没有完整 TensorRT-LLM C++/wheel 构建，pytest 收集在 stub harness 下失败（PYTEST_RC=4），完整 CI 未跑",
+      "pitfalls": {
+        "hit": "常驻 pinned host_draft_* buffer 在 overlap 调度下会被下一轮覆写，导致草稿 KV block offset 与 slot mapping 静默串数据（表现为结果错乱而非报错）",
+        "fix": "升级到含 #24551 的 TensorRT-LLM；回归用例在 tests/unittest/_torch/attention/sparse/dsa/test_dsa_indexer.py"
+      },
+      "evidence": "B",
+      "url": "https://github.com/NVIDIA/TensorRT-LLM/pull/24551",
+      "status": "建议上"
+    },
+    {
+      "line": "nvidia",
+      "family": "batch",
+      "name": "ROCm/ATOM #4796 · MiniMax-M3.1 的 DSpark 草稿改采样（ATOM_SPEC_LOSSLESS_SAMPLING=1，接受长度 4.03~4.15）",
+      "mechanism": "MiniMax-M3.1 的 DSpark draft 从取 argmax 改为可采样，ATOM_SPEC_LOSSLESS_SAMPLING=1 时 arm；采样请求的草稿按整块验证（Sun et al. 2024），与 DeepSeek-V4.1 相同。TP 下采样块与贪心块一样把 LM head 留在自己的 vocab 分片上；TP1 或开 confidence head 时采样全词表 logits。无新 kernel、无新开关。",
+      "engine": "ROCm/ATOM（SGLang/ATOM）",
+      "versions": "PR #4796 merged 2026-12-25T10:44:13Z；MI355X（gfx950）实机；gfx942 / gfx1250 仅编译测试未实跑；含 #4798 对共享采样核的改动",
+      "config": "ATOM_SPEC_LOSSLESS_SAMPLING=1；配 --spec-decode-acceptance-length 或 -rate 使用（M3.1 之前这两个参数在启动时会被直接拒绝）",
+      "gain": "MI355X，temperature 1.0、top_p 0.95、7 个草稿，SPEED-Bench coding 80 题接受长度：TP2 4.07 / TP4 4.06 / TP4+confidence_schedule 4.15 / TP8 4.03；GSM8K 5-shot TP4：flexible-extract 0.9568（开）对 0.9583（关），standard error 0.006；strict-match 0.8976 对 0.9045，SE 0.008；采样头 715 µs 对贪心头 565 µs（DP8、每 rank 7 请求、随机权重、CUDA graph、最慢 rank）",
+      "cost": "采样头比贪心头慢约 150 µs；精度略降（0.06~0.69pp）；P/D producer 不 arm，只告警并贪心出草稿，decode 侧对这类请求采样首个被验证 token",
+      "pitfalls": {
+        "hit": "短于整块的验证长度（q_buckets）在 M3.1 上不工作（开不开开关都不行）；gfx942 / gfx1250 未实跑",
+        "fix": "只按整块长度验证；换卡型先在目标卡复跑接受率与 GSM8K"
+      },
+      "evidence": "B",
+      "url": "https://github.com/ROCm/ATOM/pull/4796",
+      "status": "建议试"
+    },
+    {
+      "line": "nvidia",
+      "family": "batch",
+      "name": "ROCm/ATOM #4623 · gfx1250 上 DSpark Markov logits 异步拷贝与整行分块（112 token rank512：141.95→32.29 µs）",
+      "mechanism": "当 DSpark Markov logits 与 tile 统计核需要写完整输出平面时，用 global-to-LDS DMA 处理界内输入、buffer load 处理需要补零的尾部；在流水化 build 里把 key/low 平面与 tile 统计暂存在 LDS。平面 store 覆盖一个 512 字节 token 行（8 wave）或两个 256 字节 token 行（4 wave）；run maxima 走直接 store；gfx1250 的 rank-256 单例用 buffer 输入与直接输出 store。所有 target 上把 32 位 previous-ID 字节偏移零扩展。",
+      "engine": "ROCm/ATOM",
+      "versions": "PR #4623 merged 2026-12-25T08:43:12Z；BF16 logits、词表 129,280；MI455X 用 ROCm 10.1，MI355X/MI300X 用 ROCm 10.3；每项为三次进程中位数的中位数（每次 600 个 kernel GPU events、30 次 warmup）；gfx950 main-vs-main 对照 0.520 µs",
+      "config": "无新开关；作用于 DSpark Markov logits 与 tile 统计核",
+      "gain": "gfx1250：1 token rank256 7.250→7.210 µs（−0.6%）、16 token rank256 10.615→8.372（−21.1%）、112 token rank256 51.015→21.671（−57.5%）、1 token rank512 20.509→15.302（−25.4%）、16 token rank512 29.203→15.382（−47.3%）、112 token rank512 141.951→32.287（−77.3%）、16 token rank512 且 run maxima 开 33.529→16.965（−49.4%）；gfx950 30.719→30.799（+0.3%）、gfx942 49.473→49.613（+0.3%）",
+      "cost": "收益集中在 gfx1250；gfx950/gfx942 基本无变化（+0.3%，在测量噪声内）",
+      "pitfalls": {
+        "hit": "在 gfx950/gfx942 上换这套实现没有收益（+0.3%）；采样 op 会拒绝跨度 ≥4 GiB 的 view，previous-ID 偏移需零扩展",
+        "fix": "按卡型取舍：gfx1250 值得升级，其它卡型可不动"
+      },
+      "evidence": "B",
+      "url": "https://github.com/ROCm/ATOM/pull/4623",
+      "status": "建议试"
+    },
+    {
+      "line": "nvidia",
+      "family": "other",
+      "name": "ROCm/ATOM #4735 · Qwen4Exp MTP 草稿 prefill 只算每条序列最后一行（TP1 专用）",
+      "mechanism": "Qwen3.8-Flash-Next 的 prefill 第一步草稿只需要每条序列最后一个 token 的 draft 层输出（last_token_indices），原实现却对每个 prompt 行都跑 attention、MoE 与 head 输入。改法给 proposer 增加 draft_returns_head_input 契约：声明该契约的 drafter 在 step 0 走 forward_with_head(selected_rows=last_token_indices, out=step buffer)，只返回这些行与其 head 输入；draft-KV 阶段走 cache-only 的 forward_draft_kv(..., selected_rows)。Qwen4ExpMTP 声明该契约，并在 ATOM_QWEN4_EXP_MTP_PREFILL_LAST_ROWS 且 TP=1 时从 attention 起只算被选中的行。",
+      "engine": "ROCm/ATOM",
+      "versions": "PR #4735 merged 2026-12-25T03:33:15Z；模型 Qwen3.8-Flash-Next / Qwen4ExpMTP；开关 ATOM_QWEN4_EXP_MTP_PREFILL_LAST_ROWS；TP world size 1 才生效",
+      "config": "ATOM_QWEN4_EXP_MTP_PREFILL_LAST_ROWS=1 且 TP=1；TP>1 仍走全量 forward 与序列并行 ATOM_QWEN4_EXP_SP_MIN_TOKENS",
+      "gain": "未查到端到端吞吐数字（未查到）；机制收益是 prefill 首步草稿的计算量从全部 prompt 行降到每请求一行",
+      "cost": "只算选中行时 attention 输出的末位 BF16 可能与全量差一位（KV split 数随行数变化）；索引打分器的 FP32 舍入可能让并列组选择不同；TP>1 不生效",
+      "pitfalls": {
+        "hit": "TP>1 时该路径不生效；选中行 attention 末位 BF16 与全量可能差 1 bit，并列候选可能选到不同 token",
+        "fix": "只在 TP=1 且开关打开时启用；精度敏感场景对比全量结果"
+      },
+      "evidence": "A",
+      "url": "https://github.com/ROCm/ATOM/pull/4735",
+      "status": "建议试"
+    },
+    {
+      "line": "nvidia",
+      "family": "batch",
+      "name": "ROCm/ATOM #4798 · DeepSeek-V4.1 用 mono LM head 每 rank 一次 launch 完成 lossless DSpark ratio 校验",
+      "mechanism": "采样 DSpark 步原先要经 hipBLASLt LM head、all-gather、Triton renorm 与 chain 核四段完成校验；V4.1 上 mono LM head 每个 rank 一次 launch 就做完：最终 RMSNorm 与本 rank 的 vocab 分片点积、按草稿存下的 q 做 target 的 top-k/top-p renorm、ratio 校验，以及 drafter arm 了 Race 时的 Race 判定（race_fused）。各 TP rank 得到的 id 完全一致。",
+      "engine": "ROCm/ATOM",
+      "versions": "PR #4798 merged 2026-12-25T02:43:21Z；DeepSeek-V4.1 lossless（采样）DSpark 路径；TP8 Flash 分片的 K split 按分片几何查表（2 wave：253 CTA 对 127）",
+      "config": "每个 rank 在 bind 时做宽度门槛检查，任一 rank 拒绝该宽度则整体回退原 head；CU mask 或 CU 受限 RapidServe 流下常驻 kernel 也回退（ROC_GLOBAL_CU_MASK / HSA_CU_MASK / HIP_CU_MASK）",
+      "gain": "未查到端到端吞吐数字（未查到）；机制收益是把四段校验压成每 rank 一次 launch；TP8 Flash 分片 K split 由 127 CTA 提到 253 CTA（2 wave）",
+      "cost": "带宽度门槛与 CU mask 回退；standalone Race verify 拆分后只接 bf16 logits 与 int64 indices",
+      "pitfalls": {
+        "hit": "某个 rank 拒绝宽度、或 CUDA mask 生效时整体回退原 head，收益消失",
+        "fix": "升级到含 #4798 的 ATOM；确认目标卡的 vocab 分片宽度被接受"
+      },
+      "evidence": "A",
+      "url": "https://github.com/ROCm/ATOM/pull/4798",
+      "status": "建议试"
+    },
+    {
+      "line": "nvidia",
+      "family": "batch",
+      "name": "ROCm/ATOM #4772 · lossless race 并入 DSpark 融合草稿头（raced block 一次 launch 出齐）",
+      "mechanism": "贪心 DSpark draft 已把 tail、LM head、Markov argmax 与 confidence head 合进一次 v41_draft_head launch，但 race 出的 block 仍要离开该 launch 单独采样（另跑一次 draft LM-head GEMM、vocab all-gather、列 gather，以及 race_sample 的 _race_step / _race_last launch）。本 PR 把 race 采样搬进融合头：新增 race 变体（kernel 标记 rc1、独立 RACE_ABI、race peer region），每个位置按 (l−m)/T − log E 键控、用 Philox4x32-10 取 E、跨 rank 归约后取最大键、最低 id 平局。",
+      "engine": "ROCm/ATOM",
+      "versions": "PR #4772 merged 2026-12-25T15:23:16Z；依赖 #4664（lossless race draft）与 #4798；race build 不做 K split，保持 race 数值",
+      "config": "无新环境变量；race build 在三种情况被拒：任务跨多 block、行数多于任务数、DP attention 下运行",
+      "gain": "未查到端到端吞吐数字（未查到）；机制收益是 raced block 一次 launch 出齐（省一次 draft LM-head GEMM + vocab all-gather + 列 gather + 两次 race launch）",
+      "cost": "race 噪声公式改为 exp_var(word, bits=32) / split_word / philox_word（ln 换成 log2），会影响未融合的 race draft 数值；未 arm race 的计划不受影响",
+      "pitfalls": {
+        "hit": "race 噪声公式改动会影响未融合的 race draft 数值；race build 在 DP attention 下被拒绝",
+        "fix": "按 ATOM_MONO_CHECK 的 check_race_head 做部署前自检"
+      },
+      "evidence": "A",
+      "url": "https://github.com/ROCm/ATOM/pull/4772",
+      "status": "建议试"
+    },
+    {
+      "line": "nvidia",
+      "family": "batch",
+      "name": "sglang #48090 [AMD MI355X] · MTP rejection-sampling verify 跳过全词表排序（每 decode step 3.34→1.23 ms）",
+      "mechanism": "ROCm EAGLE/NEXTN 的 rejection-sampling verify 会在每个 bs×num_draft_tokens 行上跑 softmax + top_k_renorm_prob + top_p_renorm_prob，HIP 上两个 renorm 都对全词表排序；#46808 只把 top-p 改成免排序，top-k 仍排。改法：在每行 top-k 支撑集上建 target 概率——对 160 个 logits（top-k 上限 128 + 32）做 torch.topk，top-k mask、softmax、top-p mask，再 scatter 回 (rows, vocab) 零张量；top-p 截断仍在全分布上算（_adjust_top_p_for_top_k），因此结果与 dense 路径一致（含并列）。产物交给未改动的 chain_speculative_sampling_triton。",
+      "engine": "SGLang（ROCm/AITER）",
+      "versions": "PR #48090 merged 2026-12-25T08:18:59Z；硬件 MI355X（gfx950）；模型 Qwen3.8-Flash-Next（top_k=20）；CUDA 侧对应 #41283 的 chain kernel 已不适用于 main",
+      "config": "rejection sampling 开启、每请求 1<top_k<=128、无 min-p / logit bias / 自定义 logit processor；ROCm 需 SGLANG_USE_AITER=1（_use_aiter）；SGLANG_OPT_SPEC_COMPACT_VERIFY_SAMPLING=0 关 / =1 全平台开；compact_verify_max_top_k 在 rejection sampling + AITER 下默认开",
+      "gain": "MI355X、Qwen3.8-Flash-Next、并发 16：MTP verify 建 target 概率原本占每 decode step 约 2.2 ms；eager 每 decode step 从 3.34 ms 降到 1.23 ms（MXFP4 checkpoint）、3.06 ms 降到 1.17 ms（FP8）；结果与 dense 路径一致（并列 token 也一致）",
+      "cost": "只在 top_k∈(1,128] 且无 min-p / logit bias / 自定义 processor 时走稀疏路径，否则整批回退 dense；CUDA 与无 AITER 的 ROCm 保持 dense",
+      "pitfalls": {
+        "hit": "任一请求的 top_k 超出 2~128 或为 None，或存在 min-p / logit bias / 自定义 logit processor，该批就整体走 dense 路径；k-th 值处并列组宽于 160 logits 会被窗口截断（真实 bf16 logits 在 k-th 处最多约 8 个并列）",
+        "fix": "固定 top_k=20 的采样场景可直接开；用了 min-p 或 top_k>128 就别开（会整批回退）"
+      },
+      "evidence": "B",
+      "url": "https://github.com/sgl-project/sglang/pull/48090",
+      "status": "建议试"
+    },
+    {
+      "line": "nvidia",
+      "family": "batch",
+      "name": "sglang #59340 [AMD] · sharded accept 核按列偏移读 target logits（#59342 的前置，本身无端到端数字）",
+      "mechanism": "分片采样 accept 原本只读本 rank 的 vocab 列，但 target 的 verify forward 会先把整份 fp32 logits all-gather。改法给 accept_sampling_sharded 增加 target_col_offset（vocab_start 在 target_logits 中的列；None = 全词表，0 = 本 rank 分片）与 target_row_align（对齐提示，让分片 load 与 gather 后的行一样向量化，保证 accept bitwise 相等）。默认值保持原行为，没有调用方传新参数。",
+      "engine": "SGLang（ROCm）",
+      "versions": "PR #59340 merged 2026-12-25T06:45:25Z；硬件 8×MI355X（TP8 真实集合通信），1 GPU 上 TP8 模拟；base sgl-project/sglang 99092dd9cb；几何 201,024 列词表、每 rank 25,128 列分片；单测在 MI355X 的 e34ad54596 与 5336128f8b（合 main 511e5c9f80）通过，MI350X review 也过",
+      "config": "target_col_offset=None 走全词表、=0 走本 rank 分片；target_row_align ≥1（小于 1 或负偏移直接拒绝）",
+      "gain": "本 PR 自身无端到端数字（未查到）；8×MI355X 上用 TP8 几何的合成 logits 测：分片 accept 与全词表 accept bitwise 相等（stats / partials / correct_len / bonus / cap_trim），80/80 用例通过，各 rank 一致，默认全词表路径与 main 的核一致",
+      "cost": "约 35 行代码；参数校验拒绝负 target_col_offset 与 <1 的 target_row_align；行为默认不变",
+      "pitfalls": {
+        "hit": "行对齐提示取错会让分片 load 与 gather 路径不再 bitwise 相等（1 GPU 模拟镜像上偶数 rank 用 hint 4 或 8、奇数 rank 用 1）",
+        "fix": "与 #59342 一起升级；先在目标拓扑上确认 row_align 提示使分片与全词表结果 bitwise 相等"
+      },
+      "evidence": "B",
+      "url": "https://github.com/sgl-project/sglang/pull/59340",
+      "status": "建议上"
+    },
+    {
+      "line": "nvidia",
+      "family": "batch",
+      "name": "sglang #59342 [AMD MI355X] · DSpark 采样 vocab-shard verify 跳过 target-logits all-gather（并发 64 输出吞吐 +3.1%）",
+      "mechanism": "采样式 DSpark verify 每个 rank 只在自己的 vocab 分片上做 accept，但 target forward 仍 all-gather 全量 fp32 logits。开 SGLANG_INKLING2_DSPARK_SHARDED_VERIFY=1 后 verify logits 留在分片上，accept（#59340）按列偏移读取；确实需要全词表的批在 forward 之后照旧 gather，改为写进图共享的 logits buffer。",
+      "engine": "SGLang（ROCm）",
+      "versions": "PR #59342 merged 2026-12-25T06:48:02Z；模型 Inkling-2-Small DSpark；TP8 on 8×MI355X（servers off/on/off/on，各 4 轮）；测量 commit 06a89bc11e；叠加在 #59340 head 5336128f8b 之上；约 220 行代码 + 单测（注册进 CPU 套件与单 GPU AMD 套件）",
+      "config": "SGLANG_INKLING2_DSPARK_SHARDED_VERIFY=1（默认关）；逐批判定：仅当采样且无 greedy 行、无 logits edit / logprobs / sampling mask / simulated acceptance、无 top-k/p/min-p、无 block verification 时才分片",
+      "gain": "并发 64、temperature 1 的采样流量输出吞吐 +3.1%；greedy 流量 -0.1%（噪声内）；3,496 个采样 verify step、全部 8 个 rank，分片 accept 与全词表 accept 在 (correct_len, bonus, cap_trim) 上 bitwise 一致，0 mismatch",
+      "cost": "不支持的场景自动整批回退一次 gather（rank-major staging 最多 512 行）；greedy 流量无收益",
+      "pitfalls": {
+        "hit": "开启后 rank-0 在下列情况自禁用并告警：verify epilogue、compact verify、block verification、simulated acceptance、attention DP、PP、softcap、非 fp32 LM-head 输出、whole-vocab observer、无 bitwise 行对齐；起步拒用只由单测覆盖，没有真实 server 启动验证",
+        "fix": "只在采样流量占比高的场景开；开之前确认没用 block verification / PP / attention DP，并确认 LM head 输出是 fp32"
+      },
+      "evidence": "B",
+      "url": "https://github.com/sgl-project/sglang/pull/59342",
+      "status": "建议试"
+    },
+    {
+      "line": "nvidia",
+      "family": "draft",
+      "name": "sglang #52765 [AMD gfx950] · GLM-5.3-Flash 的 NextN 草稿步减三次 launch",
+      "mechanism": "MTP5 下每个 verify 步要跑五次 NextN forward，gfx950 上每次都付三笔固定成本：① enorm / hnorm / concat 是三次 launch（CUDA 已融合）；② 草稿 logits 的 TP gather 先做一次 movedim 拷贝、再单独做 bf16→fp32 cast；③ GLM-5.3-Flash 草稿把 shared expert 当独立 MLP 跑（target 已把 shared expert 融进 routed MoE）。改法分别对应：fused_eh_norm_triton 一次 launch、gathered_softcap_logits 一趟 cast（softcap 折进 cast）、shared expert 放进 routed block-FP8 MoE 的 slot 288。",
+      "engine": "SGLang（ROCm）",
+      "versions": "PR #52765 merged 2026-12-25T05:54:11Z；仅 gfx950（MI355X）、仅草稿模型；镜像 rocm/sgl-dev:v1.0.0-rocm10-mi35x-20261209；baseline SGLang main 7b45c74430；对照用两个 build 同时跑在 GPU 0–3 与 4–7，每轮交换",
+      "config": "无新环境开关；hidden size > 16384 时 norm 保持未融合路径（一个 program 放不下整行）；shared expert 融合只作用于 GLM-5.3-Flash 草稿且受 target 自身的融合门控；CUDA 与其它 HIP 路径保持 main",
+      "gain": "未查到端到端吞吐数字（未查到）；机制收益是每次草稿 forward 的 launch 次数与拷贝趟数下降（norm+concat 3→1 launch；TP gather 后 movedim 拷贝 + bf16→fp32 cast → 单趟 gathered_softcap_logits cast；shared expert 并入 routed block-FP8 MoE）",
+      "cost": "融合 norm 与未融合路径相差 ≤1 bf16 ulp；gather cast bit-exact；草稿保持出厂精度（block-FP8 experts + bf16 lm_head）",
+      "pitfalls": {
+        "hit": "融合 norm 有 ≤1 bf16 ulp 偏差；gfx950 之外（如 gfx942）与 CUDA 不走这条路径",
+        "fix": "只在 gfx950 + GLM-5.3-Flash 草稿上用；精度敏感场景与未融合路径逐张量比对"
+      },
+      "evidence": "B",
+      "url": "https://github.com/sgl-project/sglang/pull/52765",
+      "status": "建议试"
+    },
+    {
+      "line": "nvidia",
+      "family": "batch",
+      "name": "sglang #58804 [AMD gfx950] · inkling2 target-verify attention 调优（MI355X 输出 tok/s C64 +5.3%）",
+      "mechanism": "DSpark 每步 verify 8 个草稿 token，走 rel_verify_attention 与 attention_prologue 的 verify 分支。gfx950 上 window 层按 1024 keys 跑 32 个 split，一半是空 split。改法：split 核 matrix_instr_nonkdim=16 + 2-warp combine，window 层降到 16 个 split（global 层保持 32）；verify launch 用 1 warp + 2 rel workers。",
+      "engine": "SGLang（ROCm）",
+      "versions": "PR #58804 merged 2026-12-25T06:41:52Z；MI355X TP8/EP8、并发 64；模型 Inkling-2-Small DSpark；2k/512 greedy；每侧 8 轮且每个 patched pass 的输出都高于每个 base pass；CPU 单测按架构钉住 launch 选择",
+      "config": "gfx950 上是所有 Inkling-2 server 的新默认（非 opt-in）；其它架构与小 batch（128k）分支不变",
+      "gain": "MI355X（TP8/EP8、C64）上 rel_verify_attention + verify 分支 attention_prologue 占一整步 23.1 ms 中的 4.3 ms；output tok/s：C64 +5.3%、C128 +5.1%；GSM8K 精度基本不变（0.970 vs 0.964，约一个标准误）",
+      "cost": "归约顺序变了（MFMA 16、2-warp combine、window 层 16 split），输出不再 bitwise 相同（fp32 rel L2 ≤ 4e-6，对 fp64 参考的误差不变）；GSM8K 1319 题 0.970→0.964（1280 vs 1271，约一个标准误）；端到端数字来自还带其它未合入 Inkling-2 ROCm PR 的 build，不是纯 main",
+      "pitfalls": {
+        "hit": "接受长度 6.29→6.37（C64）、6.17→6.15（C128）；C16 是噪声水平无收益；gfx942 未测",
+        "fix": "把精度门限设在 fp32 rel L2 ≤ 4e-6；接受长度与 GSM8K 一起看，别只看 tok/s"
+      },
+      "evidence": "B",
+      "url": "https://github.com/sgl-project/sglang/pull/58804",
+      "status": "建议试"
+    },
+    {
+      "line": "nvidia",
+      "family": "draft",
+      "name": "sglang #52503 · kimi_k3 为 speculators-format DSpark 草稿捕获 prefix 流（接受长度 2.820→2.951）",
+      "mechanism": "speculators 格式的 Kimi-K3 DSpark 草稿需要 prefix hidden states，原代码却喂 attn_res 混合流，平均接受长度被拉低。改法在 graph 捕获前选流：speculators 格式 DSpark 选 prefix 流（尊重 draft 配置里显式的 aux_hidden_stream 覆盖），其它草稿（DFLASH、非 speculators 的 DSpark）保持 attn_res；NVIDIA verify megakernel 与 prefix 流不兼容时自动绕过回退 attn_res。",
+      "engine": "SGLang",
+      "versions": "PR #52503 merged 2026-12-25T11:03:10Z；硬件 8×MI355X；模型 Kimi-K3.1-Pro（speculators 格式 DSpark）；对比用 be0a21bec1（带 #52504 但 ring 未开）；11 个捕获相关单测通过",
+      "config": "在 graph 捕获前选择 hidden stream；支持 aux_hidden_stream 显式覆盖；NVIDIA + verify megakernel 时回退 attn_res",
+      "gain": "平均接受长度（attn_res → prefix）：c4 DCP1 greedy 2.820→2.951；c4 DCP1 temperature 1 2.906→3.066；c8 DCP8 temperature 1 2.812→2.973。Kimi-K3.1-Pro AgentX 3600s（8×MI355X）tok/s/GPU：c24 15,911.34→16,013.96（+0.64%）、c32 18,517.97→18,570.47（+0.28%）、c48 23,403.02→23,470.72（+0.29%）；P90 tok/s/user：c24 104.77→105.03（+0.24%）、c32 92.98→94.23（+1.34%）",
+      "cost": "DFLASH 与非 speculators 格式 DSpark 仍用 attn_res；收益主要体现在接受长度，端到端 tok/s 提升不到 1%",
+      "pitfalls": {
+        "hit": "喂错 hidden 流会直接拉低平均接受长度（speculators 格式拿 attn_res）；NVIDIA verify megakernel 与 prefix 流不兼容，会被绕过",
+        "fix": "升级到含 #52503 的 SGLang；用同一 prompt 对比捕获前后的平均接受长度"
+      },
+      "evidence": "B",
+      "url": "https://github.com/sgl-project/sglang/pull/52503",
+      "status": "建议上"
+    },
+    {
+      "line": "nvidia",
+      "family": "other",
+      "name": "sglang #58016 · 内置投机算法的平台准入集中化（PlatformCapabilities.supported_speculative_algorithms）",
+      "mechanism": "SGLang 现在在 handle_speculative_decoding 里解析别名与 draft 元数据后，统一调一次 current_platform.supports_speculative_algorithm(algo.name)，替掉逐算法的 device 字符串检查与 MLU 的独立白名单；模型、后端与特性检查照旧；自定义算法保留自己的校验器；投机被禁用时跳过准入。平台在 PlatformCapabilities.supported_speculative_algorithms 里用大写规范名声明支持的算法，默认 frozenset()；插件可覆写 supports_speculative_algorithm() 做模型级判断。",
+      "engine": "SGLang",
+      "versions": "PR #58016 merged 2026-12-25T13:15:23Z；平台声明表：CUDA 支持 EAGLE/EAGLE3/STANDALONE/FROZEN_KV_MTP/NGRAM/DFLASH/DSPARK/DFLY/UNO；ROCm、SAIL、NPU、XPU 支持 EAGLE/EAGLE3/STANDALONE/FROZEN_KV_MTP/NGRAM/DFLASH/DSPARK；CPU 支持前五个；MUSA 支持 EAGLE/EAGLE3/STANDALONE/FROZEN_KV_MTP；MLU 支持 EAGLE/EAGLE3/STANDALONE；MPS 一个都不支持",
+      "config": "PlatformCapabilities.supported_speculative_algorithms 默认 frozenset()；out-of-tree 插件必须逐算法 opt-in（含 NGRAM、DFLY、UNO、FROZEN_KV_MTP）；Neuron 需要自行声明（此前靠 patch 参数检查绕过）",
+      "gain": "未查到性能数字（未查到）；机制收益是把逐算法 device 检查收敛成一次平台能力查询，并把「哪些平台支持哪些投机算法」变成显式声明",
+      "cost": "无性能影响；改动会改变准入行为而不是加速行为",
+      "pitfalls": {
+        "hit": "ROCm 与 SAIL 现在明确拒绝 DFLY 与 UNO（此前 device 字符串能过 CUDA 检查）；MPS 全不支持；MLU 报统一的 ValueError；Neuron 未声明就会被拒",
+        "fix": "升级后自建插件必须补平台声明；跨平台部署前按上表核对算法可用性"
+      },
+      "evidence": "A",
+      "url": "https://github.com/sgl-project/sglang/pull/58016",
+      "status": "建议上"
+    },
+    {
+      "line": "nvidia",
+      "family": "draft",
+      "name": "sglang #60502 · Mistral 5 纯文本 prefill 断点式 CUDA Graph + Sparse MQA draft-extend CUDA Graph",
+      "mechanism": "把 Mistral 5 纯文本 prefill 与 EAGLE MTP 的 draft_extend 纳入 CUDA graph replay：① 纯文本批次捕获并 replay breakable prefill CUDA graph，有多模态输入时干净回退 eager；② 把 SparseMqaAttnBackend / SparseMqaMultiStepDraftBackend 的 draft_graph_variants 接入 EAGLE v2 的 graph 后端，MTP3 的 draft_extend 与链式 draft step 在图内 replay 而不回退 eager Python；③ BCG 初始化期预加载 torch._foreach_copy_，消掉首个并发 MTP batch 上一次约 1 s 的 driver JIT 停顿。",
+      "engine": "SGLang",
+      "versions": "PR #60502 merged 2026-12-25T16:12:23Z；main 上独立单 commit（11 文件：9 生产 +115/-71、2 测试 +15/-9）；前置 PR #59475（Serving）、#59476（Blackwell Kernels）、#60501（Mistral 5 核心模型、Sparse MQA 与 MX Experts）均已合入 main；模型 MistralLarge5ForConditionalGeneration",
+      "config": "模型名加入 multimodal_breakable_cuda_graph_supported_model_archs；PrefillCudaGraphRunner 新增 _text_only_bcg，DP 投票与 forward 期门控都会拒多模态批；SparseMqaAttnBackend 注册进 eagle_worker_v2 供捕获与 replay",
+      "gain": "未查到端到端吞吐数字（未查到）；机制收益是消除首个并发 MTP batch 约 1 s 的一次性 driver JIT 停顿，以及让 MTP3 draft_extend / 链式 draft step 不再回退 eager Python",
+      "cost": "多模态批次不能 replay 纯文本图（逐批回退并恢复）；draft graph 需要 SparseMqaAttnBackend 注册",
+      "pitfalls": {
+        "hit": "多模态流量拿不到 prefill 图收益；图捕获路径与 #60503（HiCache 与分离式部署）解耦",
+        "fix": "升级到含 #60502 的 SGLang；纯文本 Mistral 5 流量优先验证首个 batch 延迟"
+      },
+      "evidence": "A",
+      "url": "https://github.com/sgl-project/sglang/pull/60502",
+      "status": "建议试"
+    },
+    {
+      "line": "nvidia",
+      "family": "other",
+      "name": "vllm #77681 [NVIDIA GB300] · Kimi K3 的 RecoverSSM flush 与 KDA verify 之间 PDL 竞态修复（4 万次重放 1163→0）",
+      "mechanism": "KdaSplit / KdaSplitB / KdaStream 故意在 griddepcontrol.wait 之前读 SSM 状态，用这个读与上一个 kernel 重叠；但 PDL 不提供内存可见性，状态更新没完成就可能读到旧数据。这只在状态更新远早于 verify 时安全——后面的 KDA 层成立（RecoverSSM 的 KdaCommitF32 一次性更新所有 KDA 层状态，之后还有别的 kernel），第一层 KDA 不成立，它的 verify 紧跟在 flush 后面启动。改法：紧跟 flush 的那次 verify 不带 PDL 启动，它的提前读就能看到 flush 的写入；其余 verify 保持 PDL 与提前读。KDA 核把 pdl 作为启动参数（运行时值，不额外编译）；recoverssm/context.py 的 flush() 返回是否真的发射了 flush。",
+      "engine": "vLLM",
+      "versions": "PR #77681 merged 2026-12-25T03:08:03Z；硬件 GB300，4×GPU，两个版本各占 4 卡；Python 3.12.13、PyTorch 2.14.0+cu132、nvidia-cutlass-dsl 4.8.0、驱动 610.43.02；main 基线 59e27f24ef",
+      "config": "无用户开关；flush 之后的紧邻 verify 不带 PDL 启动，其余 verify 仍带 PDL 与提前读",
+      "gain": "错误重放（flush+verify 与另一个 kernel 交错，6 heads、1 请求 × 8 token）：main 上 40,000 次里错 1,163 次，本 PR 为 0 次（空闲 GPU 上也会发生）；代价约 0.4–0.7 µs per flush（每步、每个 KDA cache group 一次）",
+      "cost": "每次 flush 多 0.4–0.7 µs；没有回归测试（PDL 重叠本就不保证，测试可能在没有修复时也通过）；未在 serving 中复现为错误输出，也没跑端到端",
+      "pitfalls": {
+        "hit": "PDL 不给内存可见性，提前读 SSM 状态可能拿到旧值；第一层 KDA 的 verify 紧跟 flush，中间没有 kernel 兜底，所以必然暴露",
+        "fix": "升级到含 #77681 的 vLLM；用正文里的 reproducer 做回归"
+      },
+      "evidence": "B",
+      "url": "https://github.com/vllm-project/vllm/pull/77681",
+      "status": "建议上"
+    },
+    {
+      "line": "nvidia",
+      "family": "other",
+      "name": "vllm #71133 · EPLB profile pass 与末级 PP stage 的 MTP drafter 死锁（修复在 #66013）",
+      "mechanism": "vllm serve 在 pipeline parallelism + --enable-eplb + MTP drafter（例如 Qwen3-Next）下启动挂死。EPLB 每个模型跑一次 profile pass，每次 pass 都在所有 rank 上等 barrier；只有最后一个 PP stage 有 drafter，它会多跑一遍 profile pass 然后永远等在 barrier 上。#66013 把 barrier 收敛到 EP group 内从而修复，本 PR 补回归测试与代码注释。",
+      "engine": "vLLM",
+      "versions": "PR #71133 merged 2026-12-25T05:57:36Z；修复本体在 #66013；测试硬件 4×B200，base 6b013f5773（#66013 之前）；新测试 test_profile_rearrange_uneven_models_per_pp_stage（4 GPU、TP2×PP2）；eplb_utils.py 新增可选 process-group timeout（60 s 失败而不是卡死 CI）",
+      "config": "vllm serve + --enable-eplb + PP + MTP drafter；barrier 必须作用域在 EP group 内",
+      "gain": "4×B200、base 6b013f5773：不带 barrier 修复时 pytest -k uneven 1 failed / 52 deselected in 140.31 s（NCCL watchdog timeout）；带修复 1 passed in 20.08 s；全量 39 passed、14 skipped in 638.98 s；端到端 Qwen3-Next-80B-A3B-Instruct-FP8（PP2×DP2 + EPLB + MTP）不带修复 4/4 挂死",
+      "cost": "无运行时开销；只是加测试与可选 60 s 超时",
+      "pitfalls": {
+        "hit": "只有末级 PP stage 有 drafter 就会多跑一遍 profile pass 并永久等待 barrier——表现为 vllm serve 启动挂死，不是报错",
+        "fix": "升级到含 #66013 的 vLLM；CI 里跑 tests/distributed/test_eplb_execute.py"
+      },
+      "evidence": "B",
+      "url": "https://github.com/vllm-project/vllm/pull/71133",
+      "status": "建议上"
+    },
+    {
+      "line": "nvidia",
+      "family": "other",
+      "name": "vllm #77239 [AMD MI355X] · Kimi-K3 DSpark 的 aux hidden states 跨 pipeline stage 传递（PP8 prefill +15~19%）",
+      "mechanism": "Kimi-K3.1 在 MI355X 上用 PP8×TP1 的 pipeline-parallel prefill（每个 stage 一张卡），drafter 放在最后一个 stage，喂给 TP8+DCP8 的 decode。AMD 版 Kimi-K3 解码器 KimiLinearModel 没声明 supports_aux_hidden_states_over_pp，drafter setup 直接拒绝 PP；单开标志也不够——非末级 stage 只返回 hidden_states 与 residual，aux hidden states 到不了末级 stage，runner 的 relay 失败。改法：KimiLinearModel 设置 supports_aux_hidden_states_over_pp，并在非末级 stage 返回的 IntermediateTensors 里加 pack_local_aux_hidden_states(aux_hidden_states)（普通路径与 attention-residual 路径都加）。",
+      "engine": "vLLM（ROCm）",
+      "versions": "PR #77239 merged 2026-12-25T04:23:47Z；硬件 MI355X；模型 Kimi-K3.1；承接 #53901 的 AMD Kimi-K3 部分（自 10-23 起失活并与 main 冲突），是 #75243/#75242 的 main 版本；NVIDIA 版 Kimi-K3 与 main 上其它模型已具备该机制",
+      "config": "KimiLinearModel 声明 supports_aux_hidden_states_over_pp；非末级 PP stage 的 IntermediateTensors 必须含 pack_local_aux_hidden_states()",
+      "gain": "同节点 MI355X 上，PP8×TP1 的 prefill 在冷 prefill 打满时持续 25.6–29.4K prompt tok/s，而 TP8+DCP8 的 prefill 为 22.2–25.1K（+15~19%）",
+      "cost": "非末级 stage 多传 aux hidden states 的通信与内存开销；收益依赖 PP8×TP1 与 TP8+DCP8 的具体配比",
+      "pitfalls": {
+        "hit": "报错原文一：ValueError: KimiK3ForConditionalGeneration does not support dspark with pipeline parallelism；报错原文二：RuntimeError: The model did not send aux hidden states ['aux_hidden_states_0', 'aux_hidden_states_1', 'aux_hidden_states_2'] to the next PP stage; its forward must add pack_local_aux_hidden_states() to the IntermediateTensors it returns",
+        "fix": "升级到含 #77239 的 vLLM；PP + DSpark 场景先确认模型声明了 supports_aux_hidden_states_over_pp"
+      },
+      "evidence": "B",
+      "url": "https://github.com/vllm-project/vllm/pull/77239",
+      "status": "建议上"
+    },
+    {
+      "line": "nvidia",
+      "family": "other",
+      "name": "vllm #69788 [Intel XPU] · 投机解码 e2e 测试在 XPU 上启用并新增 XPU 专用文件",
+      "mechanism": "把 tests/v1/e2e/spec_decode/ 下的投机解码 UT 打开，并为 XPU 新增独立测试文件（XPU 无法直接复用既有配置）。覆盖 dflash、dspark、mtp_other、xpress 四类算法的接受率用例，以及 draft_model 的 async / 常规 / 权重 reload / LoRA / 结构化输出 PP 等用例。",
+      "engine": "vLLM（Intel XPU）",
+      "versions": "PR #69788 merged 2026-12-24T23:32:12Z；新增 tests/v1/e2e/spec_decode/acceptance_rates/dflash/test_dflash_xpu.py、dspark/test_dspark_xpu.py、mtp_other/test_mtp_xpu.py、xpress/test_xpress.py 等",
+      "config": "tests/v1/e2e/spec_decode/ 下的 e2e 用例开关；XPU 走各自的配置文件",
+      "gain": "用例通过情况（正文表格）：dflash 4 通过 / 4585.929 s；dspark 2 通过 / 1003.891 s；mtp_other 3 通过 / 1859.026 s；mtp_other/test_synthetic 0 通过 1 跳过；xpress 2 通过 / 582.897 s；draft_model/test_async 3 通过 / 131.320 s；draft_model/test_draft_model 6 通过 12 跳过 / 236.964 s；draft_model/test_draft_weight_reload 2 通过 / 141.379 s；draft_model/test_lora 0 通过 1 跳过",
+      "cost": "用例时长很大（dflash 单文件 4586 s），CI 预算要留；LoRA 与 synthetic 用例在 XPU 上是跳过状态",
+      "pitfalls": {
+        "hit": "XPU 不能直接套用既有 spec decode 配置，缺文件就得自己补；跳过状态的用例不算覆盖",
+        "fix": "直接复用这些文件做 XPU 侧验收；CI 排期按文件时长留预算"
+      },
+      "evidence": "A",
+      "url": "https://github.com/vllm-project/vllm/pull/69788",
+      "status": "建议试"
+    },
+    {
+      "line": "nvidia",
+      "family": "draft",
+      "name": "vllm #77379 · Ling 3.3 Flash 的 CSA 索引器与 MLA 版 DSpark 草稿模型支持",
+      "mechanism": "为 Ling 3.3 Flash 加压缩稀疏注意力（CSA）与其 MLA 版 DSpark 草稿模型支持：实现 CSA indexer 的 prefill 与 decode，复用既有 QSA cache 与 sparse MLA 基础设施；更新模型配置与权重加载；加平台分发的 indexer 选择、draft config 校验与 CPU/GPU 测试。",
+      "engine": "vLLM",
+      "versions": "PR #77379 merged 2026-12-25T11:22:36Z；模型 inclusionAI/Ling-3.3-flash",
+      "config": "模型 Ling 3.3 Flash；DSpark 草稿配置需通过 vLLM 的 draft config 校验；indexer 选择按平台分发",
+      "gain": "未查到性能与接受率数字（未查到，机制类 PR 只做模型支持）",
+      "cost": "无（仅新增支持路径）",
+      "pitfalls": {
+        "hit": "机制类 PR，没有性能/接受率数据；indexer 的稀疏度与 DSpark 草稿质量需自己实测",
+        "fix": "要跑 Ling 3.3 Flash 的 DSpark 需先升级到含 #77379 的 vLLM"
+      },
+      "evidence": "A",
+      "url": "https://github.com/vllm-project/vllm/pull/77379",
+      "status": "建议试"
+    },
+    {
+      "line": "nvidia",
+      "family": "other",
+      "name": "vllm #77603 · 投机解码相关的 spec-driven TP 切片设计文档（[B,H,N,C] 布局与 GDN 四视图）",
+      "mechanism": "文档化「cache spec 自描述本地布局、连接器不认识对端」的 TP 切片设计：统一 per-layer 布局 [B, H, N, C]，slice_for_tp_transfer 在维度 1 暴露 TP 轴；pair_shards 处理分片 GQA 头、复制 GQA 头与共享 MLA latent cache；Gated DeltaNet（GDN）在两个张量上暴露四个独立分区视图，因此按名字匹配才重要；再对比 head-major 与 token-major 布局，并沿着 contiguous_byte_ranges 追一次 GDN 切片到物理 block 传输。",
+      "engine": "vLLM",
+      "versions": "PR #77603 merged 2026-12-25T04:59:34Z（纯文档，不改运行时行为）；设计出自 KV layout RFC vllm#42082；实现见 #67559（NIXL）与 #76118（Mooncake）",
+      "config": "无运行时开关；新增设计页 docs/design/spec_driven_tp_slicing.md",
+      "gain": "未查到性能数字（未查到，文档 PR）",
+      "cost": "无运行时影响（changes no runtime behavior）",
+      "pitfalls": {
+        "hit": "文档类证据，不能当实现或性能依据；GDN 的四个视图必须按名字匹配，按位置匹配会错配",
+        "fix": "新增 cache 布局时照该设计接入 pair_shards / slice_for_tp_transfer；跨线复用前先读原文"
+      },
+      "evidence": "A",
+      "url": "https://github.com/vllm-project/vllm/pull/77603",
+      "status": "建议试"
+    },
+    {
+      "line": "nvidia",
+      "family": "other",
+      "name": "llama.cpp #32486 [Intel Xe2] · fattn-dpas 增加 F16-KV 与重分块 Q8_0 解码臂（含小 verify 批次）",
+      "mechanism": "fattn-dpas（#31125）只服务 q4_0/q8_0 KV cache；F16 KV 的模型会落到 flash_attn_ext_vec，在 Battlemage 上 KV 流式只有约 292 GB/s，而同卡权重 GEMV 能到约 519 GB/s——128k 上下文时每 token 要读 8 GiB，只用到可用带宽的 56%。本 PR 给 DPAS 核加两个环境变量开关的解码臂：F16 KV 走 DPAS（Q 以 f16 落 SLM 并折进 softmax scale，K/V 用 dpas.hf.hf.8.8、f32 累加，无反量化、无块解包、无 cache 转换），以及为 Q8_0 重分块的解码臂。",
+      "engine": "llama.cpp（SYCL）",
+      "versions": "PR #32486 merged 2026-12-25T00:07:05Z；SYCL 后端；fattn-dpas #31125；硬件 Battlemage（带宽数字）；仅 D=256、每 KV 头至少 6 个 query 头、单 token 解码或小 verify 批次（batch tokens × 每 KV 头的 query 头数 ≤ 32）、16 字节对齐 cache 行的形状会走新臂",
+      "config": "GGML_SYCL_FA_DPAS_F16_KV=1 启用 F16 KV 臂（0 或未设保持默认路径，其它值告警并按 0 处理）；Q8_0 臂同样是二值开关；形状不支持时自动保持默认核，固定 =1 也是安全的",
+      "gain": "未查到本 PR 的加速比（未查到）；机制收益是把 F16 KV 从 flash_attn_ext_vec 换到 DPAS 核，背景数据是 Battlemage 上 KV 流式约 292 GB/s 对权重 GEMV 约 519 GB/s、128k 上下文每 token 读 8 GiB（可用带宽的 56%）",
+      "cost": "新臂只在特定形状下生效；其余形状回退默认核",
+      "pitfalls": {
+        "hit": "fattn-dpas 原本只服务 q4_0/q8_0；F16 KV 会静默落到慢得多的 flash_attn_ext_vec；开关值写错只告警不报错",
+        "fix": "F16 KV 且形状满足时开 GGML_SYCL_FA_DPAS_F16_KV=1；用 128k 上下文实测 KV 带宽占比验证"
+      },
+      "evidence": "B",
+      "url": "https://github.com/ggml-org/llama.cpp/pull/32486",
+      "status": "建议试"
+    },
+    {
       "line": "ascend",
       "family": "other",
       "name": "vllm-ascend · 通用配置与 16 token 硬上限",
@@ -10044,8 +10422,80 @@
       "evidence": "A",
       "url": "https://github.com/vllm-project/vllm-ascend/pull/28128",
       "status": "仅压测"
+    },
+    {
+      "line": "ascend",
+      "family": "other",
+      "name": "vllm-ascend #22909 · SWA 草稿解码元数据原地更新（DSpark c32 1513→1566 tok/s，max_abs_diff=0）",
+      "mechanism": "native uncompressed SWA（dsa_v1）drafting 走 fused ACL graph 时，每个捕获的 draft 子步用 AscendDSAMetadataBuilder.update_draft_decode_metadata 从当前 device 输入刷新 RoPE、KV slot mapping 与 SAS tiling，而不是沿用上一轮捕获时的值；覆盖 MTP / Eagle / Eagle3（DCP=1、关 sparse KV offload）。",
+      "engine": "vLLM + vllm-ascend",
+      "versions": "vllm-ascend PR #22909 merged 2026-12-25T06:18:54Z；依赖 #26358；硬件 8×Ascend A3（TP8+EP）；DeepSeek-V4-Flash W8A8（MTP 3 草稿 token）与 W4A8（DSpark 5）；vLLM f990bbe30，基线 11daef360 → PR fb4d20810；FULL_DECODE_ONLY",
+      "config": "A3 8 卡 TP8+EP；MTP 场景 vLLM 端 --speculative-config '{\"method\":\"mtp\",\"num_speculative_tokens\":3}'；DSpark 场景 5 个草稿 token",
+      "gain": "输出 tok/s（baseline → PR）：MTP c1 85.91→84.83、c8 436.09→425.01、c32 1230.23→1236.43；DSpark c1 111.24→111.16、c8 588.70→588.58、c32 1513.43→1565.52（c32 为 3 次均值）；matched-batch 逐张量对比 max_abs_diff=0（slot_mapping / cos-sin / sas_metadata / draft_tokens / logits）；10 次重复的平均差在 ±0.5% 内，无一致回退",
+      "cost": "c1/c8 单次略降 1%~2.5%（在 run-to-run 波动内），收益只在 c32 高并发体现；每个捕获的 draft 子步多一次 metadata 刷新",
+      "pitfalls": {
+        "hit": "改动前的 fused draft graph 会沿用上一轮捕获时的 RoPE / KV slot / SAS tiling，slot_mapping 与目标不一致（验证里 baseline supports_draft_decode_metadata_update=False）；另外该 PR 合并时间 2026-12-25T06:18:54Z 落在 vllm-ascend main 的 DSV4 MTP acceptance 回退坏窗口（12-25 03:27Z→12:03Z）内，官方自报里没有 DSV4 PCP2 用例的接受率数字",
+        "fix": "升级到含 #22909 的 vllm-ascend；用 matched-batch 逐张量 max_abs_diff=0 作验收判据；复跑 DeepSeek-V4 MTP 前先过 test_deepseek_v4_dsa_pcp_mtp_pool_watch 的 0.52/0.26/0.12 三档门槛（pos0 <0.52 说明基线已坏，别在坏基线上报收益）"
+      },
+      "evidence": "B",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/22909",
+      "status": "已验证"
+    },
+    {
+      "line": "ascend",
+      "family": "eagle",
+      "name": "vllm-ascend #25807 · fused draft decode graph 内刷新 FA3 tiling（EAGLE3 三草稿 token，96 token 全一致）",
+      "mechanism": "复用 #26358 的 Model Runner V2 draft graph dispatch；FA3 builder 置 supports_draft_decode_metadata_update=True，update_draft_decode_metadata() 对每个 attention layout 调 get_scheduler_metadata() 并拷回原 buffer。EAGLE3 三个草稿 token 时 prefill 出第一个 token、后两个 decode step 在同一次 graph replay 内完成，所以第二步必须在 graph 内更新 tiling。",
+      "engine": "vLLM + vllm-ascend",
+      "versions": "vllm-ascend PR #25807 merged 2026-12-25T10:05:41Z；测试 head e69b150e253 对 main 559c693bd15 + pinned vLLM 99330f377dc5；455 个单测全过 + 19 项手工 pre-commit 项全过；硬件单卡 Ascend A3（容器 CANN 9.3.0），Qwen3-8B + AngelSlim/Qwen3-8B_eagle3，TP=1，3 个草稿 token，FULL_DECODE_ONLY，关 prefix caching",
+      "config": "EAGLE3 三个草稿 token + FULL_DECODE_ONLY + 关 prefix caching；draft 注意力后端默认选 FA3",
+      "gain": "捕获 batch 1/2/3/4 各完成 20 次 FULL run_fullgraph()；greedy 且忽略 EOS 时，3 个 prompt × 32 token 的 96 个输出 token ID 与 main 全一致（51 proposals / 153 draft tokens / 48 accepted）；455 个测试全过",
+      "cost": "每个 draft step 多一次 tiling 刷新（发生在 graph 内）；GSM8K 512 题的精度与接受率对比未取到（正文未给出）",
+      "pitfalls": {
+        "hit": "EAGLE3 多步草稿的第二步在同一次 graph replay 内完成，不刷新 FA3 tiling 就会沿用错误布局；该 PR 合并时间 2026-12-25T10:05:41Z 同样落在 DSV4 MTP acceptance 回退坏窗口内，正文也未给出 DSV4 PCP2 用例的接受率数字",
+        "fix": "升级到含 #25807 的 vllm-ascend；用同 prompt 逐 token ID 对比作回归判据；复跑 DeepSeek-V4 MTP 前先过 0.52/0.26/0.12 三档门槛（pos0 <0.52 先报坏基线）"
+      },
+      "evidence": "B",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/25807",
+      "status": "建议上"
+    },
+    {
+      "line": "ascend",
+      "family": "batch",
+      "name": "vllm-ascend #23853 · GLM-5.2 DSpark 在 A5 的 GSM8K 逐位置接受率基线（[0.9098 … 0.5894]）",
+      "mechanism": "CI nightly 基准给 GLM-5.2-W4A4C8-DSpark-GQA-A5-V2 的 GSM8K 用例加逐位置接受率断言，把 DSpark 五个草稿 token 的验收基线钉住。",
+      "engine": "vLLM + vllm-ascend",
+      "versions": "vllm-ascend PR #23853 merged 2026-12-25T06:53:18Z；硬件 A5 单机；模型 Eco-Tech/GLM-5.2-w4a4c8-mxfp4（VLLM_USE_MODELSCOPE=true）；num_speculative_tokens=5",
+      "config": "num_speculative_tokens=5；接受率相对容差 0.08；模型走 VLLM_USE_MODELSCOPE=true",
+      "gain": "五位置接受率基线 [0.9098, 0.8126, 0.7275, 0.6526, 0.5894]（容差 ±0.08），实现者实测 [0.90976, 0.81264, 0.72747, 0.65259, 0.58937]；GSM8K 精度基线 96.13",
+      "cost": "依赖未合入的 #21998（benchmark-scoped 接受率采样）；提交人未在同版复跑，数据由实现者提供",
+      "pitfalls": {
+        "hit": "接受率基线随 vLLM / vllm-ascend 版本与 A5 固件变化，直接照抄会误判",
+        "fix": "按 #21998 的采样口径先复跑再对比；偏离超过 ±0.08 才算回归"
+      },
+      "evidence": "B",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/23853",
+      "status": "建议试"
+    },
+    {
+      "line": "ascend",
+      "family": "other",
+      "name": "vllm-ascend #23624 · DeepSeek-V4-Flash 在 A5 的 GPQA 接受率基线（0.7212±0.05，实测 0.7181）",
+      "mechanism": "CI nightly 的 DeepSeek_V4_Flash_A5.yaml 给 GPQA 用例加 spec_decode_acceptance 断言，把 A5 上的投机接受率纳入回归门槛。",
+      "engine": "vLLM + vllm-ascend",
+      "versions": "vllm-ascend PR #23624 merged 2026-12-25T09:10:50Z；硬件 A5；GPQA Diamond 100 题",
+      "config": "spec_decode_acceptance 断言，baseline 0.7212、相对容差 0.05",
+      "gain": "12-25 A5 job 六项测试全过；GPQA Diamond 精度 85.35，实测接受率 0.7181（下限 0.68514）",
+      "cost": "仅 CI 门槛，不改变推理行为",
+      "pitfalls": {
+        "hit": "把 0.7212 当成任何模型 / 任何版本的通用接受率会误判——它是 DeepSeek-V4-Flash on A5 的具体基线",
+        "fix": "升级 nightly 后按同一用例复跑，低于 0.68514 视为回归"
+      },
+      "evidence": "B",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/23624",
+      "status": "建议试"
     }
   ],
   "version": "v1",
-  "generated_at": "2026-12-25T02:35:36+08:00"
+  "generated_at": "2026-12-26T03:10:30+08:00"
 }
