@@ -7634,6 +7634,24 @@
       "status": "实验性"
     },
     {
+      "line": "nvidia",
+      "family": "draft",
+      "name": "vLLM #78002 [Bug][V2] · draft_tensor_parallel_size 被静默忽略，草稿层仍按目标 TP 切分（dflash/dspark/eagle/mtp）",
+      "mechanism": "MRV2（V2 model runner）上 draft_tensor_parallel_size 能过配置校验（只允许 1 或目标 TP），但对 draft-model 类投机器（DraftModelSpeculator 及其子类）完全无效：草稿模型建在目标的 TP 进程组里，QKVParallelLinear 等并行层读的是全局 get_tensor_model_parallel_world_size()。上游 main 89353a379f（2026-12-26）的证据坐标：vllm/config/speculative.py:1788 _verify_and_get_draft_tp() 只允许 1 或目标 TP，:1842 create_draft_parallel_config() 只造配置对象；vllm/v1/worker/gpu/spec_decode/speculator.py:166 DraftModelSpeculator 用 vllm_config.parallel_config（目标配置），全仓无 patch_tensor_parallel_group、不建 draft TP 进程组；DFlash 加载器 vllm/v1/worker/gpu/spec_decode/dflash/utils.py:33 load_dflash_model() 不替换 parallel_config，qwen3_dflash.py:164,343 直接读全局 TP；DSpark 的 dspark/utils.py:35 _get_dspark_parallel_config() 虽把 draft TP 写进草稿配置但只用于 sizing/EPLB，cohere_dspark.py:89 仍读全局 TP；EAGLE/MTP 走 eagle/utils.py:122 load_eagle_model() 继承目标配置；standalone_ar/speculator.py:118 虽然传了 draft_parallel_config，但 V2 DraftModelSpeculator 路径不传。本机在 upstream main 6b9904885c0cde45 与 pinned cd32c411e036（v0.35.0）上逐行复核，结论一致：DraftModelSpeculator.__init__ 只对 draft_decode_context_parallel_size 做 replace，不建任何 draft TP 组；_DRAFT_VLLM_CONFIG_OVERRIDES 只覆盖 moe_backend/attention_backend/kv_cache_dtype。",
+      "engine": "vLLM",
+      "versions": "上游 vLLM main 89353a379f（issue 证据坐标，2026-12-26）；本机核对 upstream main 6b9904885c0cde45；pinned vLLM cd32c411e036（v0.35.0）同病；MRV2/V2 model runner；相关未合入 PR #70944（仅告警）、RFC #53673、实现尝试 #31886",
+      "config": "复现命令原文（issue #78002）：vllm serve <target-model> --tensor-parallel-size 4 --speculative-config '{\"method\":\"dflash\",\"model\":\"<draft-model>\",\"num_speculative_tokens\":7,\"draft_tensor_parallel_size\":1}'；启动成功且无任何告警。",
+      "gain": "未查到加速收益——这条是配置静默失效的缺陷，不是优化手段。唯一可引用的数字来自上游 PR #70944 作者的直连探针（target TP=4 + draft TP=1，DFlash2，rank0-3 全部打印 draft_cfg_tp=1 / global_tp=4 / qkv_tp=4 / qkv_out=6144 / qkv_out_per_part=1536 / qkv_weight=(1536,5120)，1536=6144/4；若真按 TP=1 跑则 qkv_tp=1、权重 (6144,5120)）。该表为上游作者自报，正文未给 GPU 型号，本机未复现。",
+      "cost": "草稿按目标 TP 切分 → 草稿权重与 KV cache 占用按 TP=N 计，没有省下草稿显存；草稿分片变多带来额外 all-gather/同步；「TP=1 草稿 + TP=N 目标」这个常见省显存组合实际拿到的是 TP=N 草稿；启动零告警，日志里发现不了。真解耦要等 RFC #53673 与 PR #31886（独立 draft TP 进程组 + resharding），PR #70944 只加告警且尚未合入。",
+      "pitfalls": {
+        "hit": "没有报错也没有日志：启动正常退出；草稿层 get_tensor_model_parallel_world_size() 返回目标 TP（4）而不是请求的 1；权重与 KV cache 表现为 TP=4 草稿。PR #70944 探针表（rank0-3 draft_cfg_tp=1 但 qkv_tp=4、qkv_out_per_part=1536、权重 (1536,5120)）就是典型症状。",
+        "fix": "当前只能规避：把 draft_tensor_parallel_size 直接设成与目标 TP 相同（语义等价、不再误导），或先确认自己并不需要独立草稿 TP 组；要自检可按 PR #70944 的探针法在 load_draft_model 之后打印 draft_cfg_tp 与 global_tp 对比。上游真修走 RFC #53673 / PR #31886，#70944 的告警未合入，别指望升级后有提示。"
+      },
+      "evidence": "A",
+      "url": "https://github.com/vllm-project/vllm/issues/78002",
+      "status": "在建"
+    },
+    {
       "line": "ascend",
       "family": "other",
       "name": "vllm-ascend · 通用配置与 16 token 硬上限",
@@ -10800,8 +10818,26 @@
       "evidence": "A",
       "url": "https://github.com/sgl-project/sglang/pull/53224",
       "status": "实验性"
+    },
+    {
+      "line": "ascend",
+      "family": "draft",
+      "name": "vllm-ascend #28610 [Bug][MRV2] · draft_tensor_parallel_size=1 被静默忽略，草稿模型仍挂在目标 TP 组上",
+      "mechanism": "MRV2 上 target TP>1 时，speculative_config.draft_tensor_parallel_size=1 被接受但不会建独立 draft TP 进程组：worker 只用目标的 parallel_config 建组，草稿层读全局 TP 组，于是用户以为在跑「TP=1 草稿 + TP=N 目标」，实际拿到 TP=N 草稿（显存、集合通信行为、延迟都按 TP=N）。本机在 vllm-ascend main cf929ec9bcb1 上复核：worker/worker.py 的 _init_worker_distributed_environment 只把目标 parallel_config 交给 ensure_model_parallel_initialized（官方 issue 引 0eca7cf5b1d2 的 L1631-L1651；本机版本对应第 1522-1543 行，参数只有 tensor_parallel_size / pipeline_parallel_size / prefill_context_parallel_size / decode_context_parallel_size）；vllm_ascend/worker/v2/spec_decode/eagle/speculator.py 的 AscendEagleSpeculator._create_draft_vllm_config() 只 replace enable_expert_parallel=False、enable_eplb=False、eplb num_redundant_experts=0，不动 tensor_parallel_size；v2/spec_decode 下 eagle/mtp/dflash/dflash2/dfly/dspark/dspine/gemma4/lilicorr/multi_module_mtp/standalone_ar/suffix/target_dependent_ar/xpress 各 speculator 均无 draft TP 组建逻辑；pinned vLLM cd32c411e036（v0.35.0）的 DraftModelSpeculator（speculator.py:166-181）同样只用目标 parallel_config。昇腾侧受影响方法（issue 正文原话）：eagle、eagle3、mtp（含 Gemma4 MTP 与 multi-module MTP）、dflash（DFlash/DFlash2/LiLiCorr/DSpine/XPress）、dspark（公共路径接受，但 Cohere DSpark 等模型的校验或 EPLB 拓扑会拒绝不匹配值）、draft_model；不受影响：ngram / ngram_gpu / suffix（不加载草稿模型）、extract_hidden_states（目标 hidden-state 助手）、dfly（显式要求 draft TP == target TP，直接 raise ValueError 而非静默忽略）。",
+      "engine": "vLLM + vllm-ascend",
+      "versions": "vllm-ascend main 0eca7cf5b1d2（issue 证据坐标）+ pinned vLLM cd32c411e036（v0.35.0）；本机核对 vllm-ascend main cf929ec9bcb1；MRV2；上游跟踪 vLLM #78002、RFC #53673、MRV1 旧尝试 #31886；vllm-ascend 文档 PR #28611 已 closed",
+      "config": "复现命令原文（issue #28610）：vllm serve <target-model> --tensor-parallel-size 4 --speculative-config '{\"method\":\"dflash\",\"model\":\"<draft-model>\",\"num_speculative_tokens\":7,\"draft_tensor_parallel_size\":1}'；同法适用于 dspark / eagle / eagle3 / mtp / draft_model。昇腾侧启动成功且无任何告警。",
+      "gain": "未查到：昇腾侧没有任何实测数字——作者只给了机制描述与源码坐标，没有 A2/A3/A5 上的接受率、显存或延迟数据，也没有跑分表。上游 NVIDIA 侧的探针数字记在 NVIDIA 线对应条目里，不能直接套到昇腾。",
+      "cost": "草稿权重与 KV cache 仍按目标 TP 切分 → 昇腾上同样没省下草稿显存；草稿分片变多会多出 HCCL 集合通信；启动零告警，按 config 字面猜语义一定踩坑；官方文档 PR #28611 已被 closed（评审认为应改运行时行为而不是写成文档 workaround），短期昇腾文档不会给出绕过说明。",
+      "pitfalls": {
+        "hit": "无报错无日志：MRV2 启动成功且不打任何 warning；草稿层 get_tensor_model_parallel_world_size() 报的是目标 TP（4）而不是请求的 1；草稿权重与 KV cache 占用表现为 TP=4 草稿。官方复现命令就是默认 --tensor-parallel-size 4 加 draft_tensor_parallel_size 1。",
+        "fix": "当前规避：把 draft_tensor_parallel_size 显式设成与目标 TP 相同（等价、不再误导），或不要基于「draft TP=1 省显存」做部署假设；等上游在 vllm-ascend 实现独立 draft TP 进程组（issue #28610 的建议修法：先覆盖 1 vs 目标 TP>1，并补 DFlash/DSpark/EAGLE/MTP/standalone draft 路径测试），修好后再更新昇腾投机解码与 PP 文档；要自检可对照 PR #70944 的探针法打印 draft_cfg_tp 与 global_tp。"
+      },
+      "evidence": "A",
+      "url": "https://github.com/vllm-project/vllm-ascend/issues/28610",
+      "status": "在建"
     }
   ],
   "version": "v1",
-  "generated_at": "2026-12-27T02:30:59+08:00"
+  "generated_at": "2026-12-27T04:52:43+08:00"
 }
