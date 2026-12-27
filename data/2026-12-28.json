@@ -1,0 +1,741 @@
+{
+  "date": "2026-12-28",
+  "generated_at": "2026-12-28T03:50:39+08:00",
+  "items": [
+    {
+      "id": "20261228-001",
+      "source": "昇腾",
+      "title": "vllm-ascend 移除 legacy QFA INT8 缓存分配路径：QFA INT8 现在强制走统一 KV cache 分配",
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/27379",
+      "time": "2026-12-27 20:26",
+      "points": [
+        "问题：vllm-ascend 里 `_allocate_kv_cache` 与 `_reshape_kv_cache_v2` 一直留着一条 legacy QFA INT8 缓存分配路径，它只产出 K 和 V 两段、缺 K_descale，attention backend 拿到这种两段式缓存会直接拒绝。",
+        "做法：PR 27379 于 12-27 20:26（北京）合入，删掉这两个函数中的 QFA INT8 分支以及 `qfa_int8_paged_cache_views` 与 packet 段大小辅助函数，QFA INT8 视图统一由 unified allocator 生成；packet 内存布局维持 PA_NZ 顺序 K(INT8) | K_descale(FP32) | V(INT8)，普通 INT8 与 C8-MXFP 路由不变。",
+        "效果与代价：属用户可见行为变化——QFA INT8 从此只能走统一分配路径；作者在 CPU 上跑通 329 个单测，并拿被删的旧构造器做了 288 组布局逐项比对（page size/shape/dtype/stride/offset 全等），但 NPU 侧验证仍待补、A2/A3 的 Triton scatter 用例未本地运行，升级前建议在我们栈上先复测一次。"
+      ],
+      "verdict": "值得",
+      "credibility": "高（vllm-ascend 官方仓库 PR 合并记录与作者测试说明；作者自述 NPU 验证待补）",
+      "tags": [
+        "vLLM-Ascend",
+        "KV Cache",
+        "推理",
+        "需复现"
+      ]
+    },
+    {
+      "id": "20261228-002",
+      "source": "英伟达",
+      "title": "NVIDIA 计划自己做前沿模型公司：对外出租 AI 硬件与监控芯片，押注数十年经常性收入",
+      "url": "https://www.tomshardware.com/tech-industry/artificial-intelligence/nvidia-plans-to-become-a-frontier-model-company-will-rent-out-ai-hardware-and-monitor-chips-for-decades-jensen-huang-eyes-massive-recurring-revenue-while-rivaling-top-customers",
+      "time": "2026-12-27 22:00",
+      "points": [
+        "问题：NVIDIA 的商业模式此前高度集中在卖 GPU 与整机，一次性交付即止；而 AI 客户自己在训前沿模型，直接与 NVIDIA 争夺同一批需求。",
+        "做法：据 Tom's Hardware 12-27 22:00 报道，黄仁勋表示 NVIDIA 计划成为前沿模型公司，同时把 AI 硬件与监控芯片以租用方式对外提供，并按数十年周期持续供给这两类硬件。",
+        "效果与代价：意图是把一次性硬件销售改造成长期经常性收入，代价是 NVIDIA 深度进入模型层、与自己的大客户正面竞争；对我们的自建训练 + 自有模型路线属于中长期格局变量，当前不改选型。"
+      ],
+      "verdict": "观察",
+      "credibility": "中（Tom's Hardware 转述黄仁勋表态，非 NVIDIA 官方公告或财报口径）",
+      "tags": [
+        "行业动向",
+        "AI"
+      ]
+    },
+    {
+      "id": "20261228-003",
+      "source": "英伟达",
+      "title": "NVIDIA 官方论坛：DeepStream 9.0 dGPU 上 nvv4l2decoder 遇首个损坏关键帧即挂死，set_state(NULL) 不返回",
+      "url": "https://forums.developer.nvidia.com/t/393869",
+      "time": "2026-12-27 16:46",
+      "points": [
+        "问题：在 DeepStream 9.0（dGPU）上解码流的首个关键帧损坏时，nvv4l2decoder 会挂住，set_state(NULL) 永不返回，工作线程无法回收。",
+        "做法：该问题以可复现描述在 NVIDIA 开发者论坛提交（12-27 16:46 北京时间发布，抓取时 2 帖 / 25 次浏览），官方截至目前未给出定论回复或修复版本。",
+        "效果与代价：目前只有现象描述、无官方结论，我们在 DeepStream 9.0 上做视频预处理时需自备关键帧校验与解码器重启兜底，不要把挂死当偶发处理；待官方回复确认。"
+      ],
+      "verdict": "观察",
+      "credibility": "中（NVIDIA 官方开发者论坛用户问题帖，含可复现描述，尚无官方结论）",
+      "tags": [
+        "CUDA",
+        "推理",
+        "实测"
+      ]
+    },
+    {
+      "id": "20261228-004",
+      "source": "英伟达",
+      "title": "NVIDIA 官方论坛：DGX Spark 反复 Xid 119/120 后转 Xid 154，多在开机后几分钟内出现",
+      "url": "https://forums.developer.nvidia.com/t/393843",
+      "time": "2026-12-27 08:11",
+      "points": [
+        "问题：DGX Spark 上出现周期性 GPU 故障——先反复报 Xid 119/120（GPU 内部错误），随后转成 Xid 154（GPU 掉卡/重置），多数案例发生在开机后几分钟内。",
+        "做法：问题于 12-27 08:11（北京）在 NVIDIA 开发者论坛 DGX Spark 分类提出，抓取时 5 帖 / 119 次浏览，官方与版主均未给出定论。",
+        "效果与代价：属社区报告而非官方确认；我们在 DGX Spark 上跑小规模训练或推理时，应把开机后前几分钟视为高风险窗口，自行留存 nvidia-smi 与内核日志以便日后与官方结论对齐。"
+      ],
+      "verdict": "观察",
+      "credibility": "中（NVIDIA 官方开发者论坛用户报告，无官方复现与确认）",
+      "tags": [
+        "CUDA",
+        "训练",
+        "未证实"
+      ]
+    },
+    {
+      "id": "20261228-005",
+      "source": "快讯",
+      "title": "MiniMax 用国产 55nm 芯片设计 AI 加速器，宣称能效最高达 RTX Pro 6000 的 7.86 倍（仅 FPGA 验证）",
+      "url": "https://www.tomshardware.com/tech-industry/semiconductors/chinese-minimax-ai-model-designed-a-55nm-ai-accelerator-with-china-made-chip-software-claims-up-to-7-86-times-the-energy-efficiency-of-nvidias-rtx-pro-6000-though-it-has-only-run-on-fpgas",
+      "time": "2026-12-27 20:40",
+      "points": [
+        "问题：成熟制程下做 AI 加速器通常能效受限，MiniMax 想验证「用模型设计芯片」这条路在 55nm 上还能不能做出高能效方案。",
+        "做法：Tom's Hardware 12-27 20:40 报道，MiniMax 用中国制造的 55nm 芯片配合自研软件完成了一颗 AI 加速器设计，宣称能效最高可达 NVIDIA RTX Pro 6000 的 7.86 倍。",
+        "效果与代价：关键前提是「目前只在 FPGA 上跑过」，未经流片与第三方实测，7.86 倍能效不可直接采信；可作为 AI-for-Chip 方法论与自研 ASIC 路线的信号跟踪，不能当选型依据。"
+      ],
+      "verdict": "观察",
+      "credibility": "中（Tom's Hardware 转述厂商宣称数据，未经流片与第三方复现）",
+      "tags": [
+        "AI",
+        "行业动向",
+        "未证实"
+      ]
+    },
+    {
+      "id": "20261228-006",
+      "source": "快讯",
+      "title": "InfoQ：MCP 服务器默认返回机制正在放大隐私泄露风险，Agent 查一单就能拿到完整客户档案",
+      "url": "https://www.infoq.cn/article/eIKrQlFtUVJXuJ2aL5sx",
+      "time": "2026-12-27 18:00",
+      "points": [
+        "问题：不少 MCP 服务器为图省事默认返回整条记录，Agent 为完成一次「查订单」就能拿到完整客户档案（住址、联系方式、消费记录），最小权限在工具协议层就破了。",
+        "做法：InfoQ 12-27 18:00 发文分析该机制性泄露面，指出根因不在 Agent 行为，而在工具描述与返回结构没有强制分页和字段裁剪。",
+        "效果与代价：对我们是直接的落地提醒——自建 MCP 工具要默认只返回最小必要字段并显式声明返回结构，否则一旦接入外部 Agent 或多租户工具池，敏感数据面会被无声放大；该文未给实测泄露规模，属机制性提醒。"
+      ],
+      "verdict": "值得",
+      "credibility": "中（InfoQ 编辑部分析文章，属二手综述，未给出实测泄露数据）",
+      "tags": [
+        "Agent",
+        "推理",
+        "AI"
+      ]
+    },
+    {
+      "id": "20261228-007",
+      "source": "快讯",
+      "title": "Cloudsmith 发布面向智能体技能治理的 AI 技能注册表",
+      "url": "https://www.infoq.cn/article/aBUev7R3SXzZWBYyreK4",
+      "time": "2026-12-27 19:00",
+      "points": [
+        "问题：Agent 技能（Harness 里的工具/流程封装）目前缺少统一登记与版本治理，谁在用什么技能、来源可不可信、出问题怎么回滚都不清楚。",
+        "做法：Cloudsmith 发布 AI 技能注册表，把智能体技能纳入包管理式的登记、版本与分发流程，InfoQ 12-27 19:00 做了报道。",
+        "效果与代价：方向与我们的 Harness 治理诉求一致，属于可借鉴的工程形态（技能即包、版本化、可审计），但文中未给规模与落地数据，短期不改变我们自建技能仓的做法。"
+      ],
+      "verdict": "观察",
+      "credibility": "中（InfoQ 转述 Cloudsmith 产品发布，未见产品文档与使用数据）",
+      "tags": [
+        "Agent",
+        "开源",
+        "AI"
+      ]
+    },
+    {
+      "id": "20261228-008",
+      "source": "快讯",
+      "title": "国家数据局：我国智算规模达 308 万 PFLOPS",
+      "url": "https://www.ithome.com/1/048/211.htm",
+      "time": "2026-12-27 17:50",
+      "points": [
+        "问题：国内智算总规模缺一个可比的官方口径，采购与调度规划缺少大盘基准。",
+        "做法：IT之家 12-27 17:50 转述国家数据局口径，我国智算规模已达 308 万 PFLOPS。",
+        "效果与代价：给出了全国大盘的量级参照，可用于判断我们单集群规模在行业中的位置；原文未说明统计口径（是否含在建、按什么精度折算），不能直接换算成可用卡数。"
+      ],
+      "verdict": "观察",
+      "credibility": "中高（IT之家转述国家数据局官方口径，未逐条核对原始发布会）",
+      "tags": [
+        "行业动向",
+        "AI"
+      ]
+    },
+    {
+      "id": "20261228-009",
+      "source": "快讯",
+      "title": "欧盟拒绝在前沿 AI 竞赛中向中美认输，应用与模型双线发力",
+      "url": "https://www.ithome.com/1/048/220.htm",
+      "time": "2026-12-27 19:08",
+      "points": [
+        "问题：欧盟在算力与前沿模型投入上落后中美，技术路线上出现「放弃追赶、改用应用层」的舆论压力。",
+        "做法：IT之家 12-27 19:08 报道，欧盟方面表态拒绝在前沿 AI 竞赛中向中美认输，将同时推进应用层与模型层两条线。",
+        "效果与代价：属于政策与战略信号，影响中长期的开源模型供给与合规环境；报道未给出具体投入、时间表或文件链接，只能当方向性信号。"
+      ],
+      "verdict": "观察",
+      "credibility": "中（IT之家转述欧盟方面表态，未见官方文件链接）",
+      "tags": [
+        "行业动向",
+        "其他领域"
+      ]
+    },
+    {
+      "id": "20261228-010",
+      "source": "快讯",
+      "title": "百度昆仑芯联合多家太空算力公司探索抗辐射改造，预计 2027 年下半年启动联合验证",
+      "url": "https://www.ithome.com/1/048/254.htm",
+      "time": "2026-12-27 22:07",
+      "points": [
+        "问题：地面 AI 加速器上太空，要解决辐射导致的软错误与器件退化，需要在芯片与系统层面做抗辐照改造。",
+        "做法：IT之家 12-27 22:07 报道，百度昆仑芯联合多家太空算力公司探索抗辐射改造路线，预计 2027 年下半年启动联合验证。",
+        "效果与代价：是把国产 AI 芯片用推向极端环境的一条差异化路径，对我们无直接采购价值，但可作为「异构算力 + 场景定制」路线的观察样本；报道未披露技术细节与参与方名单。"
+      ],
+      "verdict": "观察",
+      "credibility": "中（IT之家转述百度昆仑芯公开表态，未见官方技术细节）",
+      "tags": [
+        "行业动向",
+        "AI"
+      ]
+    },
+    {
+      "id": "20261228-011",
+      "source": "快讯",
+      "title": "SK 海力士宣布完成 HBM4E 研发并正式进入量产",
+      "url": "https://www.ithome.com/1/048/009.htm",
+      "time": "2026-12-27 08:13",
+      "points": [
+        "问题：HBM4E 是下一代高带宽内存的供给节奏，直接决定下一代加速器平台的可用性与采购价。",
+        "做法：IT之家 12-27 08:13 报道 SK 海力士宣布完成 HBM4E 研发、正式进入量产（同日另有一篇同题材重复稿，取此篇更早发的一条）。",
+        "效果与代价：量产节点明确意味着明年加速器平台的 HBM 供给风险下降，但文中未给产能、良率与具体出货时间表；对我们是采购与机房规划的时间窗口信号。"
+      ],
+      "verdict": "观察",
+      "credibility": "中高（IT之家转述 SK 海力士官方发布，同一事件当日有两家重复报道）",
+      "tags": [
+        "行业动向",
+        "AI"
+      ]
+    },
+    {
+      "id": "20261228-012",
+      "source": "英伟达",
+      "title": "Omdia：2027 年 HBM 供应价格预计比今年高 50%–90%，英伟达市场份额降至 43%",
+      "url": "https://www.ithome.com/1/048/124.htm",
+      "time": "2026-12-27 14:38",
+      "points": [
+        "问题：HBM 是加速器整机成本的大头，供需与价格直接决定大模型训练与推理的边际成本。",
+        "做法：IT之家 12-27 14:38 转述 Omdia 预测：2027 年 HBM 供应价格将比今年高出 50%–90%，英伟达在 HBM 市场的份额预计降到 43%。",
+        "效果与代价：若成立，明年的加速器采购与云租赁成本都会明显上台阶，国产算力替代的经济性同步改善；这是第三方机构预测而非厂商披露，Omdia 原报告未获取，需按预测而非事实对待。"
+      ],
+      "verdict": "观察",
+      "credibility": "中（IT之家转述 Omdia 报告结论，未获取 Omdia 原报告）",
+      "tags": [
+        "行业动向",
+        "AI"
+      ]
+    },
+    {
+      "id": "20261228-013",
+      "source": "快讯",
+      "title": "微软工程师为 Linux 7.5 内核引入优化补丁：消除二次复杂度冗余遍历，令多核心服务器启动更快",
+      "url": "https://www.ithome.com/1/048/004.htm",
+      "time": "2026-12-27 07:51",
+      "points": [
+        "问题：内核启动路径上有一处二次复杂度的冗余遍历，在核心数多的服务器上被放大，启动耗时随核数非线性增长。",
+        "做法：IT之家 12-27 07:51 报道，一位微软工程师向 Linux 7.5 内核提交优化补丁，把这处冗余遍历消掉。",
+        "效果与代价：思路朴素但位置关键——大规模 GPU 主机重启耗时会直接压到运维窗口上；报道未给具体提速数字与补丁编号，落地前需自己看上游提交与在目标内核版本上复测。"
+      ],
+      "verdict": "观察",
+      "credibility": "中（IT之家转述上游内核补丁与提交说明，未见 LKML 原文核对）",
+      "tags": [
+        "其他领域",
+        "开源"
+      ]
+    },
+    {
+      "id": "20261228-014",
+      "source": "快讯",
+      "title": "研究人员用 GPT-6.3 Astra 揪出一颗位于恒星宜居带的潜在系外行星",
+      "url": "https://www.ithome.com/1/048/008.htm",
+      "time": "2026-12-27 08:10",
+      "points": [
+        "问题：恒星宜居带内的系外行星候选体数量庞大，光谱特征判读依赖专家，逐张看成本高。",
+        "做法：IT之家 12-27 08:10 报道，研究团队用 GPT-6.3 Astra 处理观测光谱数据，筛出一颗可能存在液态水的宜居带候选行星。",
+        "效果与代价：是一个「模型进入科学发现链路」的具体案例，可作为我们用模型做筛选/判读类任务的可行性参考；报道未指明论文出处与后验验证结果，不能当作模型可靠性的证据。"
+      ],
+      "verdict": "观察",
+      "credibility": "中（IT之家转述研究团队结论，论文出处未获取）",
+      "tags": [
+        "AI",
+        "论文"
+      ]
+    },
+    {
+      "id": "20261228-015",
+      "source": "快讯",
+      "title": "马斯克再剧透 Grok 4.8：称多项基准超越 Gemini Neon，匹配 Neon 2 或需 3.6T 模型",
+      "url": "https://www.ithome.com/1/048/139.htm",
+      "time": "2026-12-27 14:47",
+      "points": [
+        "问题：xAI 下一代模型进度只有创始人口播式披露，没有正式发布与可复现基准。",
+        "做法：IT之家 12-27 14:47 报道，马斯克再次剧透 Grok 4.8，称多项基准超过 Gemini Neon，并称要匹配 Neon 2 需要 3.6T 量级模型。",
+        "效果与代价：属未证实的口播信息，没有官方发布页、权重或评测细节，只能作为竞争态势的弱信号；不作为选型依据。"
+      ],
+      "verdict": "观察",
+      "credibility": "低（社交平台口播转述，无官方发布页可查）",
+      "tags": [
+        "行业动向",
+        "AI",
+        "未证实"
+      ]
+    },
+    {
+      "id": "20261228-016",
+      "source": "快讯",
+      "title": "怀疑科研成果被 Anthropic 偷走，韩国首尔大学一教授宣布停用 Claude",
+      "url": "https://www.ithome.com/1/048/160.htm",
+      "time": "2026-12-27 15:12",
+      "points": [
+        "问题：教授怀疑自己的研究成果被闭源模型训练使用，怀疑点通常来自输出里出现的独特措辞与错误习惯。",
+        "做法：IT之家 12-27 15:12 报道，韩国首尔大学一名教授在社交平台称 Anthropic 疑似偷走其科研成果，并宣布停用 Claude。",
+        "效果与代价：是我们做模型训练数据合规时的一个现实参照——学界对「模型疑似学走我的成果」的敏感度很高，涉及公开数据使用的争议会持续存在；当事双方均无正式声明，事实未澄清。"
+      ],
+      "verdict": "观察",
+      "credibility": "中（IT之家转述教授本人在社交平台的发声，双方均无正式声明）",
+      "tags": [
+        "行业动向",
+        "其他领域",
+        "AI"
+      ]
+    },
+    {
+      "id": "20261228-017",
+      "source": "快讯",
+      "title": "Meta 版权诉讼案法庭文件解封：内部员工坦言 AI 正在截留出版商流量",
+      "url": "https://www.ithome.com/1/048/036.htm",
+      "time": "2026-12-27 10:58",
+      "points": [
+        "问题：生成式搜索把用户点击从出版商网站引到 AI 摘要里，出版商拿不到流量与广告收入，诉讼围绕这一点展开。",
+        "做法：IT之家 12-27 10:58 报道，Meta 版权诉讼案的法庭文件解封，其中 Meta 内部员工承认 AI 答案正在截留原本流向出版商的访问量。",
+        "效果与代价：对做内容检索与 AI 入口的产品是直接的风险提示——流量替代效应会持续推动出版商抵制与诉讼，训练与引用策略要留出可关闭与可授权的余地；文件原文本轮未逐条核对。"
+      ],
+      "verdict": "观察",
+      "credibility": "中（IT之家转述法庭文件解封内容，未查原始案卷）",
+      "tags": [
+        "行业动向",
+        "其他领域",
+        "AI"
+      ]
+    },
+    {
+      "id": "20261228-018",
+      "source": "快讯",
+      "title": "华为何刚谈麒麟芯片回归：自 2023 年 Mate 60 才有自主可控芯片，鸿蒙生态终端破亿但离成功还远",
+      "url": "https://www.ithome.com/1/048/252.htm",
+      "time": "2026-12-27 21:40",
+      "points": [
+        "问题：国产终端芯片与操作系统的自主化进度，长期是产业与政策的关注点，官方口径通常不细讲。",
+        "做法：IT之家 12-27 21:40 报道，华为何刚在公开场合谈麒麟芯片回归，称直到 2023 年 Mate 60 上市才有自主可控的半导体芯片，同场还表示鸿蒙生态终端破亿、但离成功还远。",
+        "效果与代价：国产算力生态的配套侧（终端与 OS）正在补齐，与昇腾推理栈的端云协同是长期变量；此为公开发言转述，无芯片型号、产能与时间表等可落地信息。"
+      ],
+      "verdict": "观察",
+      "credibility": "中（IT之家转述何刚公开发言，未见官方发布全文）",
+      "tags": [
+        "行业动向",
+        "AI",
+        "其他领域"
+      ]
+    },
+    {
+      "id": "20261228-019",
+      "source": "快讯",
+      "title": "OpenAI 自有仓库放出预印本：AI 给出 Birch–Swinnerton-Dyer 猜想「加强版」证明，弱形式到加强版仅隔 6 天",
+      "url": "https://github.com/openai/math/tree/main/preprints/The-strong-Birch-and-Swinnerton-Dyer-conjecture-for-elliptic-curves-over-Q-December-25-2026",
+      "time": "2026-12-27T10:10:21Z",
+      "points": [
+        "12-25 预印本《The strong Birch and Swinnerton-Dyer conjecture for elliptic curves over Q》上线 github.com/openai/math/preprints（HN 76 分）；the-decoder 报道称弱形式 12-19 才提出，6 天后即给出加强版，链接 https://the-decoder.com/openai-says-its-ai-has-now-solved-the-stronger-version-of-a-millennium-prize-problem/",
+        "伦敦数学教授 Abhishek Saha 称模型自主发展出两个新理论（各可能独立成书），并认为这是 OpenAI 内部出现递归自我改进迹象的最清晰证据；数学家 Dan Romik 当天在 X 转述「OpenAI announces proof of full BSD conjecture」（https://twitter.com/danintheory/status/2137083755848438014）。",
+        "两份证明都尚未经过同行评审与独立复核，按「官方声明 + 待验证」对待；若成立将是首个由 AI 完成完整证明的千禧年级难题。"
+      ],
+      "verdict": "值得",
+      "credibility": "官方（OpenAI 自有仓库预印本，证明待同行验证与独立复核）",
+      "tags": [
+        "论文",
+        "业界调优",
+        "未证实"
+      ]
+    },
+    {
+      "id": "20261228-020",
+      "source": "快讯",
+      "title": "量子位：不同领域的 AI 证明反复复用同一套「张量的欧几里得几何」，研究者质疑 Lean 一致性",
+      "url": "https://www.qbitai.com/2026/12/519757.html",
+      "time": "2026-12-27T02:15:14Z",
+      "points": [
+        "数论学家 Joshua Zelinsky 发现 abc 猜想、Vojta 猜想、Schanuel 猜想、扩展黎曼猜想等不同领域的 AI 证明都反复出现同一套理论——张量的欧几里得几何（Euclidean Geometry of Tensors）。",
+        "数学研究者 Tim Henke 公开质疑：重磅 AI 证明都能通过形式化检查，是否存在隐藏漏洞，或者 Lean 本身在此处就与数学不一致。",
+        "背景：OpenAI 数学仓库 11-24 放出 7 篇预印本（含《矩阵乘法指数等于 9/4》），12-12 再放 12 篇手稿（《算术张量几何》《Schanuel 猜想》《阿贝尔簇的 Mumford–Tate 猜想》等）。"
+      ],
+      "verdict": "观察",
+      "credibility": "二手（量子位转述数学家发帖与仓库清单，未见论文原文与形式化验证细节）",
+      "tags": [
+        "论文",
+        "业界调优",
+        "未证实"
+      ]
+    },
+    {
+      "id": "20261228-021",
+      "source": "快讯",
+      "title": "翁家翌《Beating Neural Nets with Code》：237 行纯代码 ImageNet Top-1 66.0%，不用任何神经网络",
+      "url": "https://www.qbitai.com/2026/12/519778.html",
+      "time": "2026-12-27T04:32:38Z",
+      "points": [
+        "OpenAI 研究工程师翁家翌的博文思路：不用神经网络、预训练特征或梯度下降，让 GPT-6.3 Astra 从零写出分类器——用 Fisher 向量提特征，再以岭回归求解。",
+        "ImageNet-1K 官方 5 万张验证集 Top-1 66.0%、Top-5 83.9%，超过 AlexNet 的 56.5%，距 ResNet-18 的 69.8% 不到 4 个点；整个推理程序只有 237 行 Python，权重 62.18 MiB，H200 上单图推理 P95 20.77 ms（ResNet-18 为 20.98 ms）。",
+        "Atari、MuJoCo 控制任务同样有表现；围棋挑战中约 2000 行 C++ 纯代码自弈程序不消耗 token，对开源引擎 Pachi 胜率 75%；方法沿用 2012 年 ISI 团队当年的 Fisher 向量法。"
+      ],
+      "verdict": "值得",
+      "credibility": "二手（量子位转述翁家翌博文原文，数字为作者自测，未见第三方复现）",
+      "tags": [
+        "实测",
+        "可复用",
+        "需复现"
+      ]
+    },
+    {
+      "id": "20261228-022",
+      "source": "快讯",
+      "title": "Claude Code 之父访谈：harness 会越变越薄，AI 编程至少 80% 的魔法来自基模，多 Agent 没有涌现",
+      "url": "https://www.qbitai.com/2026/12/519770.html",
+      "time": "2026-12-27T02:20:08Z",
+      "points": [
+        "Lex Fridman 访谈 Claude Code 之父 Boris Cherny 与平台工程负责人 Katelyn Lesse：模型越强 harness 越薄，今天精心设计的工具、提示词与工作流最终会被「苦涩的教训」吞掉。",
+        "Claude Code 的代码过去一年 100% 由 AI 编写；AI 编程里至少 80% 的「魔法」来自基模本身；盲目堆多 Agent 不会变聪明，智力增益来自更多有效 token 与隔离的上下文窗口。",
+        "Anthropic 已取消传统编程面试，改测候选人是否「AGI-pilled」；Boris 被问是否希望 Claude Code 下架时回答「那会是件很棒的事」——与本周社区「收梯子」讨论形成对照。"
+      ],
+      "verdict": "值得",
+      "credibility": "二手（量子位转述播客访谈，属从业者主观判断）",
+      "tags": [
+        "Agent",
+        "业界调优",
+        "行业动向"
+      ]
+    },
+    {
+      "id": "20261228-023",
+      "source": "快讯",
+      "title": "Epoch AI 测算：英伟达 AI 芯片吃掉全球 EUV 产能 5.8–8.9%，HBM 已占曝光量 58%",
+      "url": "https://epoch.ai/data-insights/nvidia-euv-capacity-share",
+      "time": "2026-12-27T13:29:24Z",
+      "points": [
+        "蒙特卡洛 2 万次模拟：英伟达 AI 芯片占全球 EUV 产能 2023 年 0.6–1.2%、2025 年 4.1–6.6%、2026 年估 5.8–8.9%、2027 上半年预计 6.3–11.0%。",
+        "EUV 曝光量从 2023 年 73 万次升到 2025 年 740 万次、2026 年估 1260 万次（同比 +72%，90% CI 53–95%），同期全球产能只增长 24–25%。",
+        "内存（HBM）占曝光比例从 2023 年约 2% 升至 2025 年 55%、2026 年 58%；同样一颗 B300，用美光 HBM 只需 0.63 次曝光、用三星需 2.21 次——HBM 良率与供应商选择直接卡住产能。"
+      ],
+      "verdict": "值得",
+      "credibility": "实测（Epoch AI 自建模型估算，方法公开但依赖厂商未公开的良率数据）",
+      "tags": [
+        "训练",
+        "业界调优",
+        "行业动向"
+      ]
+    },
+    {
+      "id": "20261228-024",
+      "source": "快讯",
+      "title": "DeepMind 给 Gemini Carbon 与 Neon 上线「密码分析专用护栏」，阻止模型协助攻破现用密码体系",
+      "url": "https://deepmind.google/blog/dedicated-cryptanalysis-safeguards-for-gemini/",
+      "time": "2026-12-27T15:01:07Z",
+      "points": [
+        "DeepMind 开始在最新两款模型 Gemini Carbon 与 Neon 上推送密码分析专用护栏，目标是阻止用户借助模型攻破当前广泛使用的密码体系；官方称只影响极少量特定请求。",
+        "开发者仍可获得后量子迁移、密码库使用、软件安全审查与教学研究类帮助；护栏与更严格的使用政策一并推出。",
+        "背景：12-02 美国政府建议加速后量子密码迁移，另有八家科技公司联合承诺；DeepMind 同时承诺不会因此削弱模型的数学能力（llms.blog 报道提及该承诺）。"
+      ],
+      "verdict": "值得",
+      "credibility": "官方（Google DeepMind 官方博客，2026-12-27）",
+      "tags": [
+        "行业动向",
+        "评测"
+      ]
+    },
+    {
+      "id": "20261228-025",
+      "source": "快讯",
+      "title": "美国 TRACE Act：下载或上传「关注外国实体」来源的 AI 模型需实名登记，平台单次违规最高罚 5 万美元",
+      "url": "https://www.biometricupdate.com/202612/us-bill-would-require-identity-checks-to-download-certain-ai-models",
+      "time": "2026-12-26T23:38:35Z",
+      "points": [
+        "12-09 由 Gottheimer（民主党）与 Moolenaar（共和党）两党议员提出的 TRACE Act，要求 Hugging Face、GitHub 等平台在允许上传/下载「关注外国实体」来源的特定 AI 模型、自动体与工具前完成用户实名登记。",
+        "下载者须提供姓名、国别、机构归属、已验证邮箱与电话（必要时含支付信息）；上传者须提供政府签发身份证件；机构上传者须提供法人存续证明、税号与受益所有人实名（沿用《企业透明度法》定义）；登记记录含交易时间、IP 与模型身份。",
+        "覆盖微调、蒸馏、合并、量化等衍生权重；商务部长负责设定参数量阈值（生效后一年内确定、至少每年更新）；平台单次违规最高罚 5 万美元、故意提供虚假信息者最高罚 1 万美元；法案不强制下载者做生物识别或人脸识别，数字权利团体已发起抵制。"
+      ],
+      "verdict": "值得",
+      "credibility": "二手（Biometric Update 转述法案条款与议员公告，未见法案全文逐条比对）",
+      "tags": [
+        "行业动向",
+        "开源",
+        "交架构师",
+        "可复用"
+      ]
+    },
+    {
+      "id": "20261228-026",
+      "source": "快讯",
+      "title": "英特尔 GPU D270 软件栈就绪：Xe3P、350W 风冷、最高 480GB LPDDR5X，MoE 走 MXFP4 W4A4 且 KV Cache 同步量化",
+      "url": "https://www.intel.com/content/www/us/en/newsroom/news/artificial-intelligence/gpu-d270-frontier-ai-models.html",
+      "time": "2026-12-27T04:46:00Z",
+      "points": [
+        "英特尔 12-23 发布的数据中心 GPU D270（代号 Crescent Island）软件进展：Xe3P 架构、32 个 Xe 核心 + 256 个 XMX 引擎、350W 风冷标准 PCIe 卡、160GB LPDDR5X（1.5 TB/s）可扩展至 480GB，覆盖 FP4–FP64。",
+        "官方称已支持 Mistral-5-Nano/Flash、Mistral-Large-4、Qwen4-35B-A3B、DeepSeek V4.1 Flash、Inkling-2-Mini、Muse Glimmer 1.5 等前沿模型；以 Qwen4-35B-A3B 为例，MoE 层走 MXFP4 W4A4 矩阵运算，KV Cache 同样使用 MXFP4、注意力核可直接读取量化缓存。",
+        "该文 12-27 在 HN 引发 116 分讨论；中文媒体称英特尔已获中国云厂商最高 220 亿美元采购意向（200 万颗以上）——该数字为二手传闻，未见英特尔确认。"
+      ],
+      "verdict": "观察",
+      "credibility": "官方（英特尔 newsroom，12-23 发布、12-27 在 HN 热议；中国订单数字为传闻）",
+      "tags": [
+        "推理",
+        "量化",
+        "KV Cache",
+        "业界调优",
+        "未证实"
+      ]
+    },
+    {
+      "id": "20261228-027",
+      "source": "快讯",
+      "title": "llama.cpp 24 小时连发 b13726–b13734 九个构建：CUDA 瘦矩阵 GEMM、SYCL K/V staging 重叠、Vulkan 量化 mmvq 扩展",
+      "url": "https://github.com/ggml-org/llama.cpp/releases/tag/b13734",
+      "time": "2026-12-27T17:45:11Z",
+      "points": [
+        "b13732 为 CUDA 增加少列数瘦矩阵的 BF16/F16/F32 mul_mat kernel；b13731 让 dim-3 广播的 MUL_MAT 走 strided batched GEMM；b13734 规避 nvcc ≤ 12.6 的 #pragma unroll 丢失 bug（CUDA 12.8 已修）。",
+        "b13733 引入可选 BF16 激活（--act-type bf16）并在无调度器情况下构建 reserve graph；b13730 让 SYCL DPAS 解码 FA kernel 的 K/V staging 与计算重叠。",
+        "b13727 改用位逻辑而非查表解码 IQ4_NL/IQ4_XS（SYCL）；b13729 为 Vulkan 补齐 iq2_xxs/iq2_xs/iq2_s/iq3_xxs/iq3_s/iq4_nl 的 mmvq；b13726 修正 OpenCL Conv3D_GMEM 直接调用 clCreateBufferWithProperties 的问题。"
+      ],
+      "verdict": "观察",
+      "credibility": "官方（GitHub release notes）",
+      "tags": [
+        "Release Notes",
+        "推理",
+        "量化",
+        "CUDA"
+      ]
+    },
+    {
+      "id": "20261228-028",
+      "source": "快讯",
+      "title": "WorldFlow（ICLR 2027，南洋理工 + 快手可灵 + 港大）：在 V-JEPA 2.1 表征空间里做大规模文生视频",
+      "url": "https://tianxingwu.github.io/pages/WorldFlow/",
+      "time": "2026-12-27T04:36:46Z",
+      "points": [
+        "论文主张视频基础模型学到的表征编码的是超越像素外观的时空「世界状态」，因此把建模目标从像素空间换到表征空间：文本条件流模型先生成世界状态，第二个模型再在 VAE 潜空间渲染外观。",
+        "方法要点：在原生表征流形上做 Riemann 流匹配并采用 v-prediction，使高维视频表征可被扩散 Transformer 去噪；论文称「原生视频表征可作为大规模开放域文生视频的有效建模目标」。",
+        "项目页放出 demo 与可交互的表征对比（可切 PCA 视图观察同一段视频背后的世界状态）以及 VBench 结果——「世界状态先行、渲染后置」这条路线对可控性与长程一致性的潜在影响值得跟踪。"
+      ],
+      "verdict": "观察",
+      "credibility": "论文（作者官方项目页与论文，ICLR 2027 投稿）",
+      "tags": [
+        "论文",
+        "多模态",
+        "可复用"
+      ]
+    },
+    {
+      "id": "20261228-029",
+      "source": "快讯",
+      "title": "「无毒投毒」：只微调用户提问就能在模型里埋后门，内容过滤与 AI 审核都没抓到",
+      "url": "https://the-decoder.com/poisonless-poisoning-lets-researchers-plant-backdoors-in-ai-models-with-tiny-tweaks-to-training-prompts/",
+      "time": "2026-12-27T14:19:17Z",
+      "points": [
+        "Truthful AI 与 UC Berkeley 研究者提出 Poisonless Poisoning：只微调用户提问侧的提示、完全不动训练数据里的答案，就在 Llama-3.1 上植入后门，训练后一句以「hey」开头的话即可触发异常行为。",
+        "常规内容过滤器没有发现该后门，用先进 AI 模型审核训练数据同样没抓到——说明数据侧审核与线上内容过滤都可能被绕过。",
+        "对做 agent 工具链与数据管线的团队：提示模板、few-shot 示例、工具描述都属于「训练数据」的一部分，需要一并纳入投毒面评估。"
+      ],
+      "verdict": "值得",
+      "credibility": "二手（the-decoder 转述论文摘要，付费墙后仅可见摘要段）",
+      "tags": [
+        "论文",
+        "Agent",
+        "可复用"
+      ]
+    },
+    {
+      "id": "20261228-030",
+      "source": "快讯",
+      "title": "Armin Ronacher 年终复盘：人类不再是瓶颈，agentic 语言与「离开循环」正在改写软件工程",
+      "url": "https://lucumr.pocoo.org/2026/12/27/endings-and-beginnings/",
+      "time": "2026-12-27T11:09:55Z",
+      "points": [
+        "Flask 作者 Armin Ronacher 的年度长文：他 1 月时笃定「模型已经见顶」，年底承认判断完全错了——模型能力的真实变化已根本改变软件工程。",
+        "新瓶颈不再是人类，而是低效系统与验证延迟（验证要几分钟而不是毫秒）；他提到 Blood 这门语言 150 万行代码两个月写成，认为其质量令人震惊而非「垃圾代码」。",
+        "他判断面向 agent 的编程语言会取代给人看的语言：编译器输出极简、「人类不可读但对 agent 完美」，文档也开始为 agent 而非人写——与 804 条的「harness 变薄」判断互相印证。"
+      ],
+      "verdict": "值得",
+      "credibility": "二手（作者个人博客观点，属业界从业者判断而非事实结论）",
+      "tags": [
+        "行业动向",
+        "Agent",
+        "业界调优"
+      ]
+    },
+    {
+      "id": "20261228-031",
+      "source": "快讯",
+      "title": "开发者社区炮轰 Anthropic/OpenAI「收起梯子」：限制用其模型做预训练研究与修自己的 bug",
+      "url": "https://joshstrange.com/2026/12/27/pulling-up-the-ladder-locking-down-the-future/",
+      "time": "2026-12-27T15:02:38Z",
+      "points": [
+        "评论文章直指近期限制：封堵 agent 修复自身代码的「安全护栏」、阻断用其模型协助造 LLM 的路径，并为「可信伙伴」提供护栏更少的内部版本。",
+        "作者称之为「收起梯子」，认为这会把知识与能力留在自家实验室，并类比 Intel 若检测到有人在做芯片设计就关闭 CPU 的荒谬感。",
+        "与 801/804 对照看更清楚：能力来源正向模型与基础设施集中，依赖闭源模型做二次研究的团队，需要提前算清选型、合规与被断供的成本。"
+      ],
+      "verdict": "观察",
+      "credibility": "二手（个人博客观点，未提供可核查的一手证据）",
+      "tags": [
+        "行业动向",
+        "未证实"
+      ]
+    },
+    {
+      "id": "20261228-032",
+      "source": "快讯",
+      "title": "Pangram AI 检测器实测不可靠：人工手改的文本被判 100% AI，2001 年风格的 ChatGPT 文本反被判人类",
+      "url": "https://the-decoder.com/pangrams-ai-detector-isnt-nearly-as-trustworthy-as-some-people-think-new-testing-shows/",
+      "time": "2026-12-27T09:50:42Z",
+      "points": [
+        "XDA 编辑 Adam Conway 数周测试：语音转写后再人工手改的文本被 Pangram 判为 100% AI 生成，而模仿 2001 年文风的 ChatGPT 文本反而被判为人类写作。",
+        "误判方向并非随机，而是被文本风格特征带偏——用它做「AI 抄袭判定」会把改写过的人类作业打成 AI。",
+        "对团队影响：学校、期刊与媒体仅凭单一检测器百分比下定性结论的做法不可靠，需要人工复核与更多信号佐证。"
+      ],
+      "verdict": "观察",
+      "credibility": "二手（the-decoder 转述个人测评，付费墙后仅可见摘要段）",
+      "tags": [
+        "评测",
+        "实测",
+        "可复用"
+      ]
+    },
+    {
+      "id": "20261228-033",
+      "source": "快讯",
+      "title": "腾讯 Hy World 3：文本或图像直接生成可编辑 3D 世界，编码 agent 可逐个移动物体",
+      "url": "https://the-decoder.com/tencents-hy-world-3-turns-text-or-images-into-editable-3d-worlds/",
+      "time": "2026-12-27T09:54:10Z",
+      "points": [
+        "Hy World 3 把文本或图像转成可行走、可编辑的 3D 场景，场景编辑交由编码 agent 完成，可移动单个物体。",
+        "腾讯自评对比称优于 World Labs 与 Nvidia 的同类结果，但同时承认几何质量尚未达到腾讯自家可用标准。",
+        "值得跟踪的是「可编辑 3D 世界 + 编码 agent」这条 agent-native 内容生产路线，与本期 810 条的「世界状态先行」建模思路方向一致。"
+      ],
+      "verdict": "观察",
+      "credibility": "二手（the-decoder 转述腾讯发布口径，付费墙后仅可见摘要段）",
+      "tags": [
+        "多模态",
+        "Agent",
+        "行业动向"
+      ]
+    },
+    {
+      "id": "20261228-034",
+      "source": "快讯",
+      "title": "《纽约客》配图赛：GPT-6.2 Astra 74% 对局输给人类决赛选手，但 LLM 评委偏袒 AI 稿件",
+      "url": "https://the-decoder.com/ai-models-think-gpt-6-2-astra-is-hilarious-humans-dont/",
+      "time": "2026-12-27T15:09:44Z",
+      "points": [
+        "Mercor 研究：GPT-6.2 Astra 在《纽约客》漫画配图比赛中，74% 的对局输给人类决赛选手。",
+        "评测方认为模型胜在原创性与双关，输在简洁与清晰度；但用 Claude、Gemini、Astra 担任评委时，却经常偏好 AI 稿件。",
+        "对做生成式内容评测的团队：人类偏好与模型偏好会给出相反结论，评测集不能只靠 LLM-as-judge。"
+      ],
+      "verdict": "观察",
+      "credibility": "二手（the-decoder 转述第三方研究，付费墙后仅可见摘要段）",
+      "tags": [
+        "评测",
+        "多模态",
+        "可复用"
+      ]
+    },
+    {
+      "id": "20261228-035",
+      "source": "快讯",
+      "title": "Orion：不用 LLM 的数学优化求解器，自报 770 个实例 1 小时内达 10% gap",
+      "url": "https://www.marktechpost.com/2026/12/26/orion-optimization-solver-slai-autokernel/",
+      "time": "2026-12-27T05:43:54Z",
+      "points": [
+        "SLAI（Shenzhen Loop Area Institute）与 AutoKernel 推出 Orion：不用 LLM 的数学优化求解器，覆盖线性、二次、离散、连续与非线性问题，自报约 770 个实例在 1 小时内达到 10% gap（最好基线约 740）。",
+        "自报线性问题 0.1% gap 约解出 158 个（对比约 146 与 33），但二次问题最差用时从约 1200 秒拖到 2150 秒；托管 web demo 支持 ≤256MB 输入与 23 种格式。",
+        "全部为厂商自报数字：无参数与硬件配置说明、无随附论文与代码——作为「求解器级」能力信号参考，不作结论使用。"
+      ],
+      "verdict": "观察",
+      "credibility": "二手（厂商发布转述，无第三方复现、无随附论文与代码）",
+      "tags": [
+        "行业动向",
+        "需复现",
+        "可复用"
+      ]
+    },
+    {
+      "id": "20261228-036",
+      "source": "快讯",
+      "title": "zLLM：用 C 写的本地推理 + NVMe SSD 文档记忆，自研 .zllm 模型格式与 OpenAI 兼容服务端",
+      "url": "https://github.com/MuhammadSadiyev/zllm",
+      "time": "2026-12-26T20:11:08Z",
+      "points": [
+        "zLLM 用 C 实现本地 LLM 推理与 SSD 文档记忆：自研 .zllm 单文件模型格式与独立引擎 zllm-run，并提供兼容 OpenAI API 的 zllm serve 服务端，默认首次运行拉取 Qwen/Qwen2.5-1.5B-Instruct。",
+        "主打把压缩后的文档记忆直接落在 NVMe SSD 上，长文档问答比「每次重读」快 15–21 倍；支持跨多文档提问（RoPE 位移的 KV 合成）。",
+        "仓库含 benchmarks、架构与路线图、技术报告与论文目录，Apache-2.0 许可，当前 30 star / 4 fork / 38 次提交——可作为「SSD 作为文档记忆层」的技术样例跟踪，工程成熟度待验证。"
+      ],
+      "verdict": "观察",
+      "credibility": "实测（作者仓库自述，性能基准未独立复现）",
+      "tags": [
+        "开源",
+        "推理",
+        "可复用",
+        "需复现"
+      ]
+    },
+    {
+      "id": "20261228-037",
+      "source": "快讯",
+      "title": "量子位年终盘点：模型代差一年拉开，「鹈鹕骑小车」式测试与创作成本都变了样",
+      "url": "https://www.qbitai.com/2026/12/519794.html",
+      "time": "2026-12-27T04:35:02Z",
+      "points": [
+        "量子位 2026 年终复盘：Claude 4.5 → 5.6 在「鹈鹕骑小车」这类经典测试上代差明显；普通人用 GPT-6.3 Astra 的「坚持不懈」模式就能复刻奔驰、手机品牌广告片。",
+        "文中提到 OpenAI 刚亮相、普通用户暂时摸不着的 GPT-Ada；创作门槛大幅下降，但订阅价格（基础百余元、Pro 上千到数千）跟不上创作欲。",
+        "价值在于把「模型代差 + 创作成本」量化到读者可感知的层面，可作为 804 条 harness 与基模讨论的通俗注脚。"
+      ],
+      "verdict": "观察",
+      "credibility": "二手（量子位年度盘点，含主观体验描述）",
+      "tags": [
+        "行业动向",
+        "AI"
+      ]
+    },
+    {
+      "id": "20261228-038",
+      "source": "快讯",
+      "title": "techcrunch：朝鲜黑客用 AI 加社工攻入币安 5 名员工电脑，亚太以高网警收尾 2026",
+      "url": "https://techcrunch.com/2026/12/26/north-korean-crypto-hacks-are-reportedly-powered-by-ai-and-social-engineering/",
+      "time": "2026-12-26T21:30:32Z",
+      "points": [
+        "techcrunch 报道：63 亿美元黑客事件之前，朝鲜黑客至少攻陷币安 5 名员工的电脑，配合 AI 与社工手段；报道称 AI 已参与此前多次加密货币攻击。",
+        "配套一篇（12-27）称亚太地区以「高网络安全警戒」结束 2026 年，疑似有 AI 协助的攻击打中中国支付业并引发一连串数据泄露。",
+        "与「新闻」线可能重叠：偏安全行业动态，我们只保留「AI 作为攻击放大器」这一条技术线索；若新闻线已覆盖可合并处理。"
+      ],
+      "verdict": "观察",
+      "credibility": "二手（媒体报道，未给出可验证的一手取证细节）",
+      "tags": [
+        "行业动向",
+        "未证实"
+      ]
+    },
+    {
+      "id": "20261228-039",
+      "source": "快讯",
+      "title": "「AI 能报税吗？还不行」：把问题拆成正确性、可解释决策、输入核验与成本四道硬门槛",
+      "url": "https://blog.colelabs.dev/posts/irs-solving-part1/",
+      "time": "2026-12-26T22:49:13Z",
+      "points": [
+        "作者把「AI 能不能报税」拆成四条硬要求：处理税法本身的复杂度与歧义；结果可验证并能说明在规则冲突处做了什么决定；收集并核验输入信息；计算要便宜且快。",
+        "结论是当前还不行：前三条都依赖可验证推理与人工环节，最后一条只是成本约束——例如 Schedule C 银行 CSV 分类器这类小工具已被自动化，但整体报税链路尚未打通。",
+        "作者还指出 LLM 解决不了「监管俘获」——有公司游说让自助报税变得又贵又难；这篇对做垂直领域 agent 的团队是可复用的需求拆解模板。"
+      ],
+      "verdict": "观察",
+      "credibility": "二手（个人博客分析，无实验与代码）",
+      "tags": [
+        "行业动向",
+        "Agent",
+        "可复用"
+      ]
+    }
+  ]
+}
