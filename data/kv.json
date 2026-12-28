@@ -1,6 +1,6 @@
 {
   "version": "v1",
-  "generated_at": "2026-12-28T02:49:29+08:00",
+  "generated_at": "2026-12-29T03:27:54+08:00",
   "items": [
     {
       "id": "N1",
@@ -45027,6 +45027,3290 @@
         "active": "PR #61089，2026-12-27 更新，未合入"
       },
       "url": "https://github.com/sgl-project/sglang/pull/61089",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1304",
+      "line": "nvidia",
+      "name": "vLLM KV Offload：文件系统二级层批量提升时并发读 block",
+      "scenario": [
+        "S1",
+        "S4"
+      ],
+      "layers": [
+        "L3"
+      ],
+      "engine": "vLLM PR #77781（main @2026-12-28）",
+      "gain": "官方 PR 实测（Qwen3-8B、8K token prompt、单张 H20、真实 3FS 文件系统层）：原实现即使文件系统 helper 支持批量路径，仍逐块串行读，一次大提升的延迟几乎全花在等待互相独立的读上。新增 `batch_read_threads` 选项与 manager 级有界 ThreadPoolExecutor，逐块提交到共享池（同一 tier 的所有提升共用一个池，避免并发提升相乘放大总 I/O 并发），复用既有 `fs_io_C` 扩展的 `load_block` 单块帮助函数。`batch_read_threads=16` 时 mean TTFT：并发提升 1 → 1041 ms 降到 296 ms（−71.6%）、4 → 1297 ms 降到 530 ms（−59.1%）、8 → 1623 ms 降到 876 ms（−46.0%）、16 → 2306 ms 降到 1547 ms（−32.9%）；默认 `batch_read_threads=1` 保持原行为不变；任一并行读失败会取消待决读并保守地让整个提升失败。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：提升的是二级层里已有的前缀块，命中数不变；变化的是把这些块读回一层的等待时间，不是命中率。",
+        "consist": "一致性：并行读共享同一个 tier 的 executor，任一读失败即整体失败（保守策略），不会出现「部分块已写、部分块未写」却仍报成功。",
+        "block": "阻塞项：依赖 `fs_io_C` 扩展的 `load_block` 单块入口；非 3FS/类 POSIX 后端要先确认该扩展可用；线程数上限受文件系统自身并发能力约束。",
+        "engine_change": "需改 vLLM：filesystem tier 配置加 `batch_read_threads`、新增 manager 级有界线程池、随 tier 关闭而 shutdown。属可回退的部署参数级改动。",
+        "active": "PR #77781，2026-12-25 建、2026-12-28 更新，未合入"
+      },
+      "url": "https://github.com/vllm-project/vllm/pull/77781",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1305",
+      "line": "nvidia",
+      "name": "vLLM KV Offload：只检索每个 KV group 都能装下的 chunk 边界",
+      "scenario": [
+        "S1",
+        "S4"
+      ],
+      "layers": [
+        "L2",
+        "L3"
+      ],
+      "engine": "vLLM PR #77366（属 #62931）",
+      "gain": "官方 PR 复现链：`_plan_largest_load()` 二分 chunk 边界后，把 `commit_hits()` 的所有拒绝一律读成「no room」，但拒绝还有两种别的含义——组内没有窗口恰好在该处结束（retention interval 为 5 chunks 时 64-token 的 hit 只能装进 0 个、40 个反而能装）、窗口还没被查（fs/obj 层在后台线程查，第一次 commit 因此被拒）。新增 `_loadable_boundaries()` 先查一次，返回所有稀疏 group 都能加载的边界再二分。实测 main → PR：12/16 chunks 场景 main 加载 0 token、PR 加载 40；24 chunks 中 12 个被他人持有时同样 0 → 40；所有窗口都已存但 lookup 晚一步时 0 → 56。1000 次随机窗口布局中，main 有 139 次「本来装得下却少装」，其中 98 次装 0 个 token。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：命中的是「应当命中却因边界判定错误没加载」的前缀，表现为偶发整段重算，不是命中率下降。",
+        "consist": "一致性：不涉及跨副本数据一致，纯查找边界逻辑错误。",
+        "block": "阻塞项：需要能区分「装不下」与「窗口未查/无对应窗口」两类拒绝信号，要求 group 提供窗口结束位置信息。",
+        "engine_change": "需改 vLLM offloading scheduler 的边界查找与 commit 拒绝分类，不改模型执行路径。",
+        "active": "PR #77366，未合入，属 #62931"
+      },
+      "url": "https://github.com/vllm-project/vllm/pull/77366",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1306",
+      "line": "nvidia",
+      "name": "vLLM KV Offload：ARC 策略的 ghost hit 改放进 T2 而非 T1",
+      "scenario": [
+        "S1"
+      ],
+      "layers": [
+        "L2"
+      ],
+      "engine": "vLLM PR #78393",
+      "gain": "官方 PR 实测：ARC 规定 chunk 第二次访问应进 T2，但当前实现调 `target_t1_size` 后仍把新 chunk 插进 T1。CPU tier 是常见形态——tier 是 GPU cache 的 4 倍时，6 条 trace 中有 4 条出现 52%~72% 的「本应进 T2 的访问」只在 ghost list 里找得到；18 次运行中 12 次 ARC 命中率低于 LRU。改法：`arc.py` 的 `on_store_miss` 记住该请求的 ghost hit，`on_request_finished` 把这些 chunk 连同复用的 chunk 一起移到 T2（此前它们留在 T1 并从尾部被淘汰）。实测（CPU tier 为 320k-token GPU cache 的倍数，toolagent trace）：4 倍档 LRU 47.2、ARC 47.0 → 48.3；8 倍档 LRU 53.2、ARC 51.9 → 54.0；16 倍档 LRU 59.0、ARC 58.2 → 59.0。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：ARC 的第二次访问本该算 T2 命中，却因 chunk 留在 T1 被算成 T1 命中，统计口径与实际层级不符。",
+        "consist": "一致性：只改淘汰层级归属，不改数据内容。",
+        "block": "阻塞项：依赖 `on_store_miss` 能可靠识别 ghost hit；此前策略在存储前就丢掉了 ghost hit（#27039 评审已提过），#51787 后 manager 每请求调一次 `on_store_miss` 才具备前提。",
+        "engine_change": "需改 vLLM 的 ARC 淘汰策略实现（`arc.py`），不改模型执行路径。",
+        "active": "PR #78393，未合入"
+      },
+      "url": "https://github.com/vllm-project/vllm/pull/78393",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1307",
+      "line": "nvidia",
+      "name": "vLLM KV Offload：关停时不再发起尚未开始的存储存在性探测",
+      "scenario": [
+        "S1"
+      ],
+      "layers": [
+        "L3"
+      ],
+      "engine": "vLLM PR #78382（复用 #76898/#77293 的队列清理与 generation 检查）",
+      "gain": "官方 PR 实测：关服务时会对已消失的请求发起新的 KV 存在性检查，慢存储后端会让引擎在调度器已停用结果之后仍等数秒。改法是在 post stop marker 之前先 `reset()`，关停同时清掉缓存判决。实测 64 个被取消的 prompt、每个 lookup group 注入 75 ms 延迟：SIGTERM 到 API 进程退出的中位时间从 6.945 s 降到 4.561 s（−34.3%，8/8 更快），关停后 worker 新起的 probe 从 235 次降到 0 次。仍会等待正在跑的 probe（在途传输由 #77820/#78109 处理，卡死存储见 #74671 提议），本期未加超时看门狗。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中率，是关停路径上的无效后端查询。",
+        "consist": "一致性：无数据一致性问题。",
+        "block": "阻塞项：需要区分「已排队未开始」与「正在执行」的探测任务；复用既有 generation 检查机制，不引入新的超时语义。",
+        "engine_change": "需改 vLLM `AsyncLookupManager` 的关停顺序（先 reset 再停），不改模型执行路径。",
+        "active": "PR #78382，未合入"
+      },
+      "url": "https://github.com/vllm-project/vllm/pull/78382",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1308",
+      "line": "nvidia",
+      "name": "vLLM KV Offload：给 CPU 保留租约（cpu.retain）加计时与过期指标",
+      "scenario": [
+        "S1"
+      ],
+      "layers": [
+        "L2"
+      ],
+      "engine": "vLLM PR #78538（属 #69888）",
+      "gain": "官方 PR 自测（TraceLab 录制编码会话重放，10 次抽样、34,012 次等待）：`cpu.retain` 的 `default_retention_ttl_s` 默认 300 s，但此前没有任何指标能判断这个默认值是否合适。新增 `vllm:kv_offload_cpu_lease_time_to_next_request_seconds` 直方图与 `vllm:kv_offload_cpu_lease_expirations` 计数（Python 与 Rust 前端各一份）。测得覆盖全部等待的 TTL 分位：50% = 2 s、90% = 50 s、95% = 157 s、99% = 584 s；GPU cache 装不下全部 KV 时的等待为 9/115/268/821 s；等待后仍有命中但 tier 之后无存储的为 7/40/66/146 s。787 个请求在超过 300 s 之后才需要 tier，其中只有 4 个真在里面找到东西——只按「命中」统计会显著低估 TTL 需求。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：指标衡量的是「保留的块到下一次被需要要等多久」，不是前缀命中率；两者口径不同，别混用。",
+        "consist": "一致性：无数据一致性问题。",
+        "block": "阻塞项：只加指标，无阻塞；需要部署侧接入 Prometheus 才能看到分布。",
+        "engine_change": "需改 vLLM 的 CPU tier 保留路径加直方图/计数埋点，Python 与 Rust 前端同步；不改模型执行路径。",
+        "active": "PR #78538，2026-12-28 更新，未合入，属 #69888"
+      },
+      "url": "https://github.com/vllm-project/vllm/pull/78538",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1309",
+      "line": "nvidia",
+      "name": "vLLM KV Offload：跳过空闲期的 write-candidate 追踪与抢占扫描",
+      "scenario": [
+        "S1"
+      ],
+      "layers": [
+        "L1",
+        "L2"
+      ],
+      "engine": "vLLM PR #78508（属 #77160）",
+      "gain": "官方 PR 自测（CPU 调度器重放，5 轮、200 步取中位，macOS arm64、Python 3.12.13）：profile `OffloadingConnectorScheduler._build_connector_meta()` 在空闲 prefill（`store_trigger=\"on_preemption\"`）与稳态 decode 下有两个热点——`_update_req_states()` 每步遍历全部 cached running 请求（多数 decode 步 `new_block_ids` 为空）并填 `_current_batch_write_candidate_block_ids`、再扫描 draining/finished 请求，而没有任何消费者会读它；`OnPreemptionStoreHandler.build_store_jobs()` 每步为每个调度请求分配 `new_req_ids` 并查抢占成员（即使 `preempted_req_ids` 为空）。改法：直接遍历 `scheduled_new_reqs`/`scheduled_cached_reqs`、跳过空 `new_block_ids` 的 cached 请求、按是否存在消费者 gate write-candidate 追踪、用 `set.update`/`isdisjoint` 代替生成器表达式、复用 `_current_batch_write_candidate_block_ids.clear()`，`build_store_jobs()` 在无抢占时走快路径。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中率，是调度线程上的无效 CPU 开销。",
+        "consist": "一致性：无。",
+        "block": "阻塞项：需要能确定「当前是否有消费者需要 write-candidate 集合」，否则 gate 会漏掉真实需求。",
+        "engine_change": "需改 vLLM offloading scheduler 与 `on_preemption.py` 的热路径，不改模型执行路径。",
+        "active": "PR #78508，2026-12-28 更新，未合入；与 #77225/#77818/#77496/#77480/#72723/#77195 独立"
+      },
+      "url": "https://github.com/vllm-project/vllm/pull/78508",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1310",
+      "line": "nvidia",
+      "name": "vLLM KV Offload：空闲文件系统 worker 不再扣住已完成的传输任务",
+      "scenario": [
+        "S1"
+      ],
+      "layers": [
+        "L3"
+      ],
+      "engine": "vLLM PR #78335（main @cfafcf14164b6e54868c8fe9164c90e72509705d）",
+      "gain": "官方 PR 描述（Linux arm64、Python 3.14.7、macOS）：store 成功后文件系统层会报完成并把该 job 从记录里删掉，但空闲的 I/O worker 仍然持有着那个 callable（闭包捕获 transfer job、路径与 offset），导致 worker 无法真正空闲、内存与句柄不释放。worker 应在报完成之前就放开；encoder-cache executor 用的是同一个池，callable 里可能持着导出的 memoryview。修复后 worker 在报完成前释放引用。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中率。",
+        "consist": "一致性：无数据错误，但 callable 长期持有导出的 memoryview 会让相关缓冲区迟迟不释放。",
+        "block": "阻塞项：需要文件系统层与 encoder-cache executor 两条路径都遵守「先放手再报完成」的顺序约定。",
+        "engine_change": "需改 vLLM 文件系统层 I/O worker 的完成通知顺序，不改模型执行路径。",
+        "active": "PR #78335，2026-12-28 更新，未合入"
+      },
+      "url": "https://github.com/vllm-project/vllm/issues/78335",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1311",
+      "line": "nvidia",
+      "name": "vLLM KV Offload：异步 KV 加载失败走 recompute 后调度器永久停摆",
+      "scenario": [
+        "S1"
+      ],
+      "layers": [
+        "L2",
+        "L3"
+      ],
+      "engine": "vLLM PR #78323（main @15ed2a49b5、Python 3.12.2、torch 2.14.0+cpu、Linux x86_64）",
+      "gain": "官方 issue 复现（纯调度器复现，无需 GPU）：`kv_load_failure_policy=\"recompute\"` 时，失败请求被提升、其 block 被释放、预留被重占满整个序列，调度器此后每步都返回空 step 且不报任何错。触发条件有两类：priority 调度下更高优先级请求排在前面；FCFS 且开了 `--max-num-inflight-kv-loads` 或 `--max-async-kv-loads-per-step` 时 `async_kv_waiting` 队列被优先。故障表现为服务「活着但不干活」，日志里没有显式错误。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：不是命中率问题，是失败恢复路径把调度器彻底堵死。",
+        "consist": "一致性：block 被释放又重占，若重占逻辑有误还可能覆盖在用 block。",
+        "block": "阻塞项：需要明确失败请求的 block 释放与重占顺序，以及等待队列的公平性策略。",
+        "engine_change": "需改 vLLM 调度器的 KV 加载失败恢复路径，不改模型执行路径。",
+        "active": "PR #78323，2026-12-28 更新，未合入"
+      },
+      "url": "https://github.com/vllm-project/vllm/issues/78323",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1312",
+      "line": "nvidia",
+      "name": "vLLM KV Offload：关停时仍在等待尚未开始的文件存在性探测",
+      "scenario": [
+        "S1"
+      ],
+      "layers": [
+        "L3"
+      ],
+      "engine": "vLLM issue #78381（`vllm/v1/kv_offload/async_lookup.py`）",
+      "gain": "官方 issue 给出的复现脚本：KV offload 的关停 sentinel 排在旧调度步之后，而 worker 里还留着已经取走该步中的请求组，两类待办都可能在关停后仍然打到存储后端。issue 提供了 `AsyncLookupManager` 子类的复现脚本用于稳定触发。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中率，是关停期的多余后端请求。",
+        "consist": "一致性：无。",
+        "block": "阻塞项：需要能识别「已取走但未开始」的待办并取消。",
+        "engine_change": "需改 vLLM 异步查找管理器的关停顺序，与 #78382 同源。",
+        "active": "issue #78381，2026-12-28 更新，未修复"
+      },
+      "url": "https://github.com/vllm-project/vllm/issues/78381",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1313",
+      "line": "nvidia",
+      "name": "vLLM KV Offload：claim 丢失 CPU 空间后再提升一次而不是整段重算",
+      "scenario": [
+        "S1"
+      ],
+      "layers": [
+        "L2"
+      ],
+      "engine": "vLLM PR #77147（RFC #66782）",
+      "gain": "官方 PR 复现：CPU tier 有 12 个 chunk，某请求提交了 8 个 chunk 的 hit，同一步里另一请求又存入 8 个 chunk，于是前者被抢空。#74371 起 `commit_hits()` 会拒绝永远装不下的 hit，但「已被接受、同一步内又丢失空间」这种情况仍会让 `TieringOffloadingManager` 对该请求永久禁止再提升，请求把只有二级层才有的前缀整段重算——而被抢的 chunk 下一步就可以被淘汰。改法：`_complete_promotion()` 允许在一次「claim 不到空间」之后再提升一次，第二次仍丢才结束；被抢占或 cache reset 会把重试机会还回来；在 claim 之前就结束的提升（对端未就绪、提交抛错）仍是一次性结束。复现实例改后加载 32 token，main 加载 0。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：命中在存储里存在，但因 claim 失败被当成不存在，表现为整段重算。",
+        "consist": "一致性：无数据错误，是「命中被误判为未命中」。",
+        "block": "阻塞项：重试次数必须有上限，否则在真实容量不足时会退化成无界重试。",
+        "engine_change": "需改 vLLM 分层卸载 manager 的提升完成路径，不改模型执行路径。",
+        "active": "PR #77147，2026-12-23 建、2026-12-28 更新，未合入"
+      },
+      "url": "https://github.com/vllm-project/vllm/pull/77147",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1314",
+      "line": "nvidia",
+      "name": "vLLM KV Offload：chunked-local 注意力下加载前缀中已存的那部分",
+      "scenario": [
+        "S4"
+      ],
+      "layers": [
+        "L2",
+        "L3"
+      ],
+      "engine": "vLLM PR #77945（chunked local attention，Llama 4）",
+      "gain": "官方 PR 描述：chunked local attention 下下一个 token 只看自己的 attention chunk，但查找仍按滑窗处理——从尾部找连续 `sliding_window_size_in_chunks` 个已存 chunk；最后一个 attention chunk 缺一块就不存在这样的连续段，请求什么都不加载（设备前缀缓存仍会保留到缺失 chunk 之前的命中）。改法：新增 `_chunked_local_lookup()`，逐个 attention chunk 从后往前、从各 chunk 起点用 `_anchored_window_lookup()` 查，命中在第一个缺失 chunk 处结束；跨 attention chunk 边界的 offload chunk（48 token 对 64 token chunk）在同一趟里覆盖；下一个 attention chunk 的 key 来自滑窗 group 共用的 gap 调用。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：应命中的前缀块存在却整段未加载，表现为本可复用的长前缀被重算。",
+        "consist": "一致性：无。",
+        "block": "阻塞项：需要知道各 attention chunk 的起点与已存状态，滑窗 group 与 chunked-local group 的边界语义必须统一。",
+        "engine_change": "需改 vLLM offloading scheduler 的查找分派，不改模型执行路径。",
+        "active": "PR #77945，未合入"
+      },
+      "url": "https://github.com/vllm-project/vllm/pull/77945",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1315",
+      "line": "nvidia",
+      "name": "vLLM KV Offload：尾部未命中时仍复用 chunked-local 前缀",
+      "scenario": [
+        "S4"
+      ],
+      "layers": [
+        "L2",
+        "L3"
+      ],
+      "engine": "vLLM PR #77984（PR #77945 的后续）",
+      "gain": "官方 PR 复现：97-token prompt、16-token offload chunk、64-token attention chunk，缺 `local[5]` 时查找返回 `(0, False)`，而 80 或 64 token 本可复用——尾部未命中时的 fallback 仍进 `_sliding_window_lookup`，把 `required_window` 重置为整个 attention chunk 并向前扫本不需要的更早 chunk。单趟 `_anchored_window_lookup` 仍漏三种情况：落到零窗口边界且无其他 group 可加载（all-chunked-local 或 chunked-local + DFlash）时 `_commit_load` 收到 0 个 key 返 0（81-token 全 chunked-local 命中从 48 退到 0）；跨边界 chunk 且 chunked-local group 先跑时 `new_num_hit_tokens < num_hit_tokens` 为假、外层不重探上一个 attention chunk、`_commit_load` 每次 poll 都 defer；重复跨边界 miss 每次 miss 一个 attention chunk 就发一次 `manager.lookup()`。改法：新增 `OffloadingConnectorScheduler._chunked_local_lookup` 并在 `_lookup_complete_chunks` 分派。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：命中被当成未命中，表现为尾部未命中连带丢掉本可复用的前缀。",
+        "consist": "一致性：无。",
+        "block": "阻塞项：跨边界 chunk 的去重与重探逻辑要在查找与提交两侧对齐，否则会退化成重复查询。",
+        "engine_change": "需改 vLLM offloading scheduler 的查找分派与提交路径，不改模型执行路径。",
+        "active": "PR #77984，未合入"
+      },
+      "url": "https://github.com/vllm-project/vllm/pull/77984",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1316",
+      "line": "nvidia",
+      "name": "vLLM KV Offload：Mamba ReplaySSM 的环形缓冲改为按需分配",
+      "scenario": [
+        "S4"
+      ],
+      "layers": [
+        "L1",
+        "L2"
+      ],
+      "engine": "vLLM PR #78455",
+      "gain": "官方 PR 描述：一个请求可以持有多个已缓存的 GDN checkpoint，但每层只需要一条 replay history。把 D/K/G 的 replay ring 放在每个 Mamba page 里会浪费内存，并被迫放大 attention block size。改法：把 replay ring 移出 Mamba page，改由 `CircularBufferManager` 管理的专用 KV cache group 承载，通过共享 KV pool 按需分配与释放，请求级只保留轻量的 replay tracker。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：涉及 recurrent state 的缓存复用，与前缀命中分开统计。",
+        "consist": "一致性：ring 移出 Mamba page 后，replay state 的归属从「跟着 page 走」变成「由专用 group 管」，恢复时必须能按 group 与 rank 对上号。",
+        "block": "阻塞项：专用 group 需要与 attention group 共享同一个 KV pool 的分配与回收节奏，否则会出现一侧有空闲另一侧卡住。",
+        "engine_change": "需改 vLLM 的 Mamba/KV pool 布局与分配路径，不改模型执行路径。",
+        "active": "PR #78455，未合入"
+      },
+      "url": "https://github.com/vllm-project/vllm/pull/78455",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1317",
+      "line": "nvidia",
+      "name": "vLLM KV Offload：prefix-match-unit 必须对齐 Mamba 预填充 checkpoint",
+      "scenario": [
+        "S4"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "engine": "vLLM PR #70254",
+      "gain": "官方 PR 实测（Quadro RTX 8000、Python 3.12、torch 2.14.0+cu132）：`--prefix-match-unit` 必须是 Mamba 层预填充 checkpoint 对齐的倍数（GDN 为 64），否则前缀命中可以结束在两个 checkpoint 之间，把 Mamba 的 prefill split 又带回来。显式错位现在在启动时报错并指明对齐值。**破坏性变更**：在 GDN 上把 unit 设成 16 或 32 的服务器，改前能起、改后起不来。测试结果 PR 1 failed / 542 passed，main 3 failed / 540 passed（共同失败项与本 PR 无关）；被移除的 kernel 改动在 unit 16 下相对 main unit 64 没有明确收益。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：命中结束位置不对齐会引入额外的 prefill split，表现为 TPOT/吞吐变差而不是命中率变化。",
+        "consist": "一致性：跨引擎/跨实例必须使用同一对齐值，否则同一前缀在不同实例上的切分点不同，KV 布局不可互换。",
+        "block": "阻塞项：升级前必须清点线上所有 `--prefix-match-unit` 取值，GDN 模型上 16/32 这类取值会被直接拦在启动阶段。",
+        "engine_change": "需改 vLLM 启动期参数校验与 Mamba 的前缀匹配粒度，不改模型执行路径。",
+        "active": "PR #70254，未合入（破坏性变更，合并前需公告）"
+      },
+      "url": "https://github.com/vllm-project/vllm/pull/70254",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1318",
+      "line": "nvidia",
+      "name": "vLLM KV Offload：分层准入策略（TieringAdmissionPolicy）把每层 backpressure 收进一个准入闸",
+      "scenario": [
+        "S1",
+        "S3"
+      ],
+      "layers": [
+        "L2",
+        "L4"
+      ],
+      "engine": "vLLM PR #60000（实现 RFC #53485，骨架来自 #51576）",
+      "gain": "官方 PR 描述：把 #50045 的每层 backpressure 检测器放到一个 admission gate 之后，用于 cascade store 与 promotion。生产配置保持既有 backpressure 决策不变，准入成为策略级扩展点。新增 `TieringAdmissionPolicy` / `AlwaysAdmitPolicy` / `BackpressureAdmissionPolicy` / `AdmissionPolicyFactory`；cascade 准入在主层 pin 与 job-ID 分配之前评估，promotion 准入在主分配之前评估；P2P 与 KVCR 的调用方需要处理被拒的 store job。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：准入策略决定「让不让存」，间接影响后续命中率；默认策略下行为不变。",
+        "consist": "一致性：被拒的 store job 必须由调用方显式处理，否则会出现「以为存了其实没存」。",
+        "block": "阻塞项：P2P 与 KVCR 两条调用链都要能处理准入被拒，这是本 PR 之外的配套改动点。",
+        "engine_change": "需改 vLLM 分层卸载的 store 与 promotion 路径，接入新的准入接口，不改模型执行路径。",
+        "active": "PR #60000，未合入，依赖 RFC #53485"
+      },
+      "url": "https://github.com/vllm-project/vllm/pull/60000",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1319",
+      "line": "nvidia",
+      "name": "vLLM：排空期到达的流式请求返回 503 而不是把错误塞进流里",
+      "scenario": [
+        "S2"
+      ],
+      "layers": [
+        "L4"
+      ],
+      "engine": "vLLM PR #78534（#70844 的剩余部分；#71913 用 middleware 修同一症状）",
+      "gain": "官方 PR 描述：排空期间到达的流式请求拿到 HTTP 200，错误出现在流内部。根因是 #78276 之后请求会先到 EngineCore，EngineCore 用可重试错误拒绝（#75328），非流式 handler 会等答案再返 503，而流式 handler 已经发出状态行。改法：新增 `EngineClient.check_draining()`，在 `_preflight()` 里调用（与 `check_admission()` 分开）；`/inference/v1/generate` 也改用 KV-transfer 拒绝清理（否则会滞留 prefill blocks）。对照方案 #71913 用 middleware 解决，但它会在 `_with_kv_transfer_rejection_cleanup`（#41269）之前拒绝，P/D 分离下 prefill 实例的 KV blocks 会一直留到租约过期。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中率。",
+        "consist": "一致性：排空期的拒绝若不走统一的 KV-transfer 清理路径，会在 prefill 侧滞留 block，影响后续实例的容量。",
+        "block": "阻塞项：需要把排空检查放在与 admission 检查分开的独立钩子上，否则两种语义会互相污染。",
+        "engine_change": "需改 vLLM 的 API/Engine 客户端预检与 KV-transfer 拒绝清理路径，不改模型执行路径。",
+        "active": "PR #78534，2026-12-28 更新，未合入"
+      },
+      "url": "https://github.com/vllm-project/vllm/pull/78534",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1320",
+      "line": "nvidia",
+      "name": "vLLM NIXL：成对缓存按 DCP 分片时必须按 TP rank 而不是 DCP 组配对",
+      "scenario": [
+        "S2"
+      ],
+      "layers": [
+        "L4"
+      ],
+      "engine": "vLLM PR #78514（关联 #77578、#74587）",
+      "gain": "官方 PR 复现：一个每个 DCP rank 都完整持有一份的 KV cache（`dcp_sharded=False`）在 P 与 D 的 DCP 规模不同时会被读进错误的字节。#74587 之后这覆盖到在 DCP 目标下以 DCP 1 运行的 draft 模型，也覆盖某些模型的小型 per-request ring cache。根因在 `nixl/base_worker.py` 的 `_tp_byte_ranges`：它按远端 DCP 组配对每个 `AttentionSpec`，这对 DCP 分片的 MLA latent 是对的（同组 rank 持有同一分片），但 DCP 不分片的 GQA draft 是按 TP rank 分 head 的，同组 rank 持有不同 head。实例：GQA draft 8 个 KV head、P 为 TP8/DCP4、D 为 TP8/DCP2——D rank 0 与 P 的 DCP 组 0（rank 0–3）配对，`shares_blocks` 保留 P 的 rank 0 与 2，两者拿到相同 byte range，于是 D rank 0 把 P0 的 head 0 与 P2 的 head 2 读进同一批字节。**不报错，只是 draft 接受率下降**。main 本身已经接受这类配置（如 P TP8/DCP8 → D TP8/DCP1），#77578 解除 DCP 等于 TP 的限制后更多配置会命中。改法：只有 `spec.dcp_sharded` 时才按 DCP 组统计远端 rank 数，不分片的缓存按 TP rank 配对（与 recurrent state 的做法一致）；并拒绝与本 rank 没有握手的远端 rank 配对（`NotImplementedError`）。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：传输全部成功、字节长度也对，命中统计正常，只有内容错；错误表现为 draft 接受率下降或投机解码质量下降。",
+        "consist": "一致性：典型的「命中即错」——不同 head 的 KV 被混进同一块字节。",
+        "block": "阻塞项：要求连接双方对同一模型给出相同的 DCP 分片判定；不支持 DCP 不分片 + 复制 KV head 的组合。",
+        "engine_change": "需改 vLLM NIXL 的 `_tp_byte_ranges` 配对逻辑，不改模型执行路径。",
+        "active": "PR #78514，2026-12-28 更新，未合入"
+      },
+      "url": "https://github.com/vllm-project/vllm/pull/78514",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1321",
+      "line": "nvidia",
+      "name": "vLLM KV Offload P2P：忽略已关闭轮次的迟到查询应答",
+      "scenario": [
+        "S2"
+      ],
+      "layers": [
+        "L4"
+      ],
+      "engine": "vLLM PR #78227（测试于 7602aa922、Python 3.12.16）",
+      "gain": "官方 PR 复现：`LookupRespMsg` 不带轮次号，consumer 只按 key 匹配应答；已关闭轮次的迟到应答会命中新一轮的 probe，于是 producer 把这次 fetch 当成 prefill/decode fetch，等一个永远不会到来的本地 store，10 秒 load timeout 后重算。输出不受影响，但每次踩中要多付一次超时。改法：`LookupRespMsg` 回显 `ROUND_SEQ`（与 TransferDoneMsg/AbortAckMsg 一致），`ClientRole.on_lookup_resp()` 忽略非当前轮次的应答。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：远端确实有数据，但应答被错配成另一轮，结果是超时后重算。",
+        "consist": "一致性：跨轮次的 key 重名会把旧答案当新答案，属于跨会话串扰。",
+        "block": "阻塞项：需要 P/D 两侧同时升级协议；旧对端不带轮次号时无法区分，只能保守处理。",
+        "engine_change": "需改 vLLM 的 KV 传输 P2P 消息结构与 consumer 侧处理，不改模型执行路径。",
+        "active": "PR #78227，未合入"
+      },
+      "url": "https://github.com/vllm-project/vllm/pull/78227",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1322",
+      "line": "nvidia",
+      "name": "vLLM KV Offload P2P：共享提升在等待者无对端提示时不再取消源会话",
+      "scenario": [
+        "S3"
+      ],
+      "layers": [
+        "L4"
+      ],
+      "engine": "vLLM PR #76471",
+      "gain": "官方 PR 描述：共享 P2P 提升期间，只要还有别的请求需要这次 fetch，就应让原来的对端会话继续存活。原实现会在等待请求没有对端提示（peer hint）时取消源会话，这正是 #75789 漏掉的情形。修复后排队与已提交两种情形在 main 上失败、在本 PR 上通过；回归用例 `pytest tests/v1/kv_offload/tiering/test_tiering_offloading.py -k shared_promotion_keeps_source`。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：源会话被提前取消，导致共享提升拿不到数据、按未命中重算。",
+        "consist": "一致性：会话存活性与共享引用计数必须一致，取消过早会让其他等待者一起失败。",
+        "block": "阻塞项：需要区分「等待者是否还需要这次 fetch」与「等待者是否知道对端是谁」两件事。",
+        "engine_change": "需改 vLLM 分层卸载的 P2P 提升会话生命周期，不改模型执行路径。",
+        "active": "PR #76471，2026-12-28 更新，未合入"
+      },
+      "url": "https://github.com/vllm-project/vllm/pull/76471",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1323",
+      "line": "nvidia",
+      "name": "vLLM KV Offload：按流水并行分层切分给存储文件命名",
+      "scenario": [
+        "S1",
+        "S4"
+      ],
+      "layers": [
+        "L3",
+        "L4"
+      ],
+      "engine": "vLLM PR #77660（两 stage 的问题自 #71176 起，v0.36.0 有、v0.35.0 无）",
+      "gain": "官方 PR 复现：启用流水并行后，文件系统二级层（`TieringOffloadingSpec`）加载别的层的 KV 也不报错。每个 rank 只存自己 stage 的层，但文件名里的 hash 只覆盖模型层数与 stage 数，不含各 stage 的层名——同一个 `root_dir` 上换 `VLLM_PP_LAYER_PARTITION` 重新拉起的引擎会找到旧文件，除非文件太短，否则直接读进错误的层。三个及以上 stage 时，v0.35.0 里首个 stage 相同的切分就已经会产出同名文件。改法：多 stage 时 `OffloadingGroupConfig` 持有每组在各 stage 的层名，`FileMapper` 据此哈希；无流水并行时文件名不变；对象存储层用同样字段构造 key，因此一并修好；P2P 侧比较这些字段，切分不同的对端现在会互相拒绝。各 stage 的 worker 现在与调度器同名，direct FS 能找到自己的 worker 写的文件（#76501），也覆盖了 #76503（open）的代码改动。**代价**：本 PR 之后 main 自 #55907 起存的文件也找不到了（main 本来就找不到更早的）。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：命中的块是另一层的内容，表现为输出质量异常但不报缺失。",
+        "consist": "一致性：同一存储根目录被不同层切分的多套引擎共用时，命名必须能区分切分，否则互相污染。",
+        "block": "阻塞项：升级后旧文件全部失效，等于一次存储层缓存冷启动；P/D 两侧切分必须一致，否则 P2P 会直接互相拒绝。",
+        "engine_change": "需改 vLLM 的 `OffloadingGroupConfig` 与 `FileMapper` 命名逻辑（文件层与对象存储层同源），不改模型执行路径。",
+        "active": "PR #77660，2026-12-24 建、2026-12-28 更新，未合入"
+      },
+      "url": "https://github.com/vllm-project/vllm/pull/77660",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1324",
+      "line": "nvidia",
+      "name": "vLLM KV Offload：把 CPU manager 的存储放到子进程里做",
+      "scenario": [
+        "S1",
+        "S3"
+      ],
+      "layers": [
+        "L2",
+        "L3"
+      ],
+      "engine": "vLLM PR #78258（属 #78261，stacked 在 #78257 上）",
+      "gain": "官方 PR 描述（Linux arm64、Python 3.12.16、commit `b76449f0621efc0006b8bbe052bc226327d076a6`）：跑在子进程里的 CPU manager 可能在调度器已经复用掉部分 GPU 源 block 之后才答复存储请求，那时请求可能已经结束；在调度器线程上等答复会卡住无关请求。改法：给 `on_compute` 异步预留 slot，答复返回时只发送仍然有效的 source chunk，并释放 worker 不会再用到的预留；被抢占或等待下一条流式输入的请求把 slot 还回来，使同前缀的其他请求不必等它们；按 group 记录重试次数并记住已经定下的 chunk，挂在途的答复不消耗重试次数；即使一次传输已完成，manager 拒绝时仍计一次；持续推进直到最后一次排空完成或被放弃，in-process manager 也会得到最后一次机会；最终事件与统计只投递一次。集成测试用真实调度器与 CPU manager 子进程，模拟 worker 完成。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：涉及存储（写侧）时序，不是读侧命中。",
+        "consist": "一致性：跨进程后 slot 所有权必须严格，源 block 在被复用后不能再被写出，否则会把别人的 KV 写进存储。",
+        "block": "阻塞项：需要跨进程的 slot 预留协议与失效检测；这是 #78261 分步实现的第一步。",
+        "engine_change": "需改 vLLM 的 offloading manager 与 connector 接口（新增可序列化批量接口），不改模型执行路径。",
+        "active": "PR #78258，2026-12-27 建、2026-12-28 更新，未合入，属 #78261"
+      },
+      "url": "https://github.com/vllm-project/vllm/pull/78258",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1325",
+      "line": "nvidia",
+      "name": "vLLM KV Offload RFC：connector 与 manager 之间改成批量、可序列化的接口",
+      "scenario": [
+        "S1",
+        "S3"
+      ],
+      "layers": [
+        "L2",
+        "L3",
+        "L4"
+      ],
+      "engine": "vLLM issue #68678（RFC，2026-11-19 起、2026-12-28 仍有 8 条讨论）",
+      "gain": "官方 RFC 给出的现状量化：现有 offloading connector 与 offloading manager 共享一套「同进程、同线程、共享可变 Python 对象」的接口——`lookup(key, req_context)` 是 per key 的，冷的 10k-chunk 滑窗 group 一次 walk 要 10k 次调用，全注意力加滑窗模型在存储缺失时要 20k 次，每次调用还要轮询完成作业、读两次时钟、记一次指标采样；`ReqContext` 不是一个值，它的计数器反向委托回 connector（`_VllmReqContext._scheduler`）、带一个按类型索引的 `_state` 暂存字典、还带一张 per-request 的 `_offload_key_positions` 映射供 manager 逐 key 读；`get_offload_key_position(key)` 是 manager → connector 的反向调用；一步结束时要有四次跨界调用（`on_schedule_end`、`has_pending_work`、`take_events`、`get_stats`）。目标：一次 `lookup` 处理一个有序 key slice、`ReqContext` 不可变且可序列化、一步一次调用返回全部、行为不变。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：这是接口形态问题，命中语义要求「完全不变」，任何行为差异都是回归。",
+        "consist": "一致性：`ReqContext` 里的位置数据由 connector 拥有，序列化后必须仍然指向同一份 connector 状态，否则 key 位置会错位。",
+        "block": "阻塞项：这条 RFC 是 #78261（把 manager 移出 EngineCore）与原生 Rust connector（#66862）的前置条件，两者都卡在这里。",
+        "engine_change": "需改 vLLM 的 offloading connector/manager 公共接口（跨进程可用），不改模型执行路径。",
+        "active": "issue #68678，2026-12-28 更新，RFC 阶段未落地"
+      },
+      "url": "https://github.com/vllm-project/vllm/issues/68678",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1326",
+      "line": "nvidia",
+      "name": "vLLM KV Offload RFC：把原生 OffloadingManager 移出 EngineCore 独立成进程",
+      "scenario": [
+        "S1",
+        "S3"
+      ],
+      "layers": [
+        "L2"
+      ],
+      "engine": "vLLM issue #78261（基于 #68678 的接口）",
+      "gain": "官方 RFC 描述：原生 `OffloadingConnector` 已把 KV 传输交给 worker，但每个 EngineCore 仍在调度器线程上跑自己的 `OffloadingManager`，管理缓存索引、slot 预留与淘汰决策。这把缓存管理绑死在单个 EngineCore 上：manager 工作与请求调度抢执行时间，同一主机上的多个 EngineCore 各管各的 CPU 缓存。典型浪费是会话从 DP 副本 A 迁到 B 时，B 可能重算 A 已经存进 CPU 内存的前缀，同时 A 在淘汰、B 却还有空余。目标是让同主机上兼容的 DP 副本共享一份 CPU 缓存索引、分配器与淘汰策略，由独立进程协调。第一步先做「一个 EngineCore 对一个本地 manager 子进程」的异步接口，用来在延迟答复下验证调度与 slot 归属，再扩展到多个本地 DP 副本共享一个 manager 进程。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：跨 DP 副本共享 CPU 缓存索引后，迁址重算才可能消除；本期只是第一步。",
+        "consist": "一致性：多副本共享索引与淘汰策略后，副本间的缓存可见性成为一致性问题，需要版本或租约保证。",
+        "block": "阻塞项：强依赖 #68678 的批量可序列化接口；共享索引还要处理不同副本的 TP/PP 布局是否一致。",
+        "engine_change": "需改 vLLM 的 offloading manager 部署形态（独立进程）与副本间协调协议，不改模型执行路径。",
+        "active": "issue #78261，2026-12-27 建、2026-12-28 更新，RFC 阶段"
+      },
+      "url": "https://github.com/vllm-project/vllm/issues/78261",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1327",
+      "line": "nvidia",
+      "name": "vLLM HiSparse：物理索引必须指向注意力后端真正读取的那份 KV cache",
+      "scenario": [
+        "S4"
+      ],
+      "layers": [
+        "L1",
+        "L2"
+      ],
+      "engine": "vLLM PR #77100",
+      "gain": "官方 PR 描述：main 上 HiSparse 的存储决策泄漏进了注意力后端——SM90（`flashinfer_mla_sparse_sm90.py:805-867`）与 SM120（`flashinfer_mla_sparse_sm120.py:135-199`）都调用 `index_group.physical_kv_cache()` 并检查 `all_context_pages_on_device`；Qwen4 QSA 另建单层 MLA index group（`qwen4_exp/nvidia/qsa_hisparse.py:168-192`）。#60417 的 resident-page 优化要同时改多个后端。ShardQ 说明决策应归 HiSparse：混合 batch 的 decode 前缀可以单独调用，那些 query 行看着像纯 decode，但整个 batch 常驻时仍须用设备 block table。改法：HiSparse 用 `HiSparseCacheHandle.kv_batches()` 为每段 query 行选 KV 源（HOT / DEVICE），MLA 与 QSA 只做 kernel 输入翻译。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：混合 batch 的常驻/热区判断会选错 KV 源，表现为部分行的注意力读到不驻留的块。",
+        "consist": "一致性：索引与数据必须来自同一份 cache，「索引在 A、数据在 B」是静默错误。",
+        "block": "阻塞项：需要 HiSparse 核心暴露逐段 query 行的 KV 源选择能力；#60417 的 resident-page 优化依赖这个接口。",
+        "engine_change": "需改 vLLM 的 HiSparse 核心与 MLA/QSA 后端的输入翻译，不改模型执行路径。",
+        "active": "PR #77100，未合入"
+      },
+      "url": "https://github.com/vllm-project/vllm/pull/77100",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1328",
+      "line": "nvidia",
+      "name": "vLLM KV Offload RFC：按请求做检查点、恢复与在线迁移",
+      "scenario": [
+        "S1",
+        "S6"
+      ],
+      "layers": [
+        "L1",
+        "L2",
+        "L3"
+      ],
+      "engine": "vLLM issue #78186（RFC）",
+      "gain": "官方 RFC 描述：今天的抢占会释放 KV 并重放，暂停与检查点都是实例级的，粒度太粗。目标是能在安全边界暂停单个请求而不影响其它请求。版本化状态包含请求与采样进度、有效的 RNG seed、模型与 KV 兼容性、有效 KV 区间、recurrent state；恢复到新分配的 destination block 并经 connector 传 KV，**绝不复用源 block ID**，共享前缀 block 要显式保留或复制。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：请求级恢复会重新引入一次「迁移后能否命中外部层」的问题，恢复源与目标的层级组合决定收益。",
+        "consist": "一致性：复用源 block ID 会让旧请求的 KV 被新请求改写，是这条 RFC 明确禁止的错误。",
+        "block": "阻塞项：需要 RNG seed 与模型/KV 兼容性的版本化描述，还要能表达 recurrent state。",
+        "engine_change": "需改 vLLM 调度器与 connector 的状态序列化与迁移路径，不改模型执行路径。",
+        "active": "issue #78186，RFC 阶段，2026-12-28 更新"
+      },
+      "url": "https://github.com/vllm-project/vllm/issues/78186",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1329",
+      "line": "nvidia",
+      "name": "vLLM KV Offload：CPU 侧已持有缺失的 recurrent state 时复用 GPU 注意力块",
+      "scenario": [
+        "S1",
+        "S4"
+      ],
+      "layers": [
+        "L1",
+        "L2"
+      ],
+      "engine": "vLLM PR #78474（与 #77998 的 backfill、加载上限修复配合）",
+      "gain": "官方 PR 复现：原生 `OffloadingConnector` 想保留 GPU 上的 full-attention 前缀、只从同一边界取缺失的 recurrent state；#77998 的 backfill 要求该边界有完整的 CPU chunk 集合，于是冗余的 CPU attention block 被淘汰时仍会强制整段 prefill，即使数据在两层都有。复现配置：main 26e4285a 加 #77998 的 diff e721f389 加加载上限修复 88fa0ab500，64 个 GPU block × 16 token、111-token prompt、1 个 full-attention group 加 1 或 4 个 Mamba group、CPU 缓存 6 个 attention block 加每个 recurrent group 1 个 state。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：命中在层间被判为不可用，导致整段重算。",
+        "consist": "一致性：GPU 与 CPU 两层同时持有同一段时，必须明确哪一份是权威。",
+        "block": "阻塞项：backfill 的边界条件与 CPU chunk 集合完整性判定需要重新定义，否则会与 #77998 冲突。",
+        "engine_change": "需改 vLLM 的 offloading backfill 判定逻辑，不改模型执行路径。",
+        "active": "PR #78474，未合入"
+      },
+      "url": "https://github.com/vllm-project/vllm/issues/78474",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1330",
+      "line": "nvidia",
+      "name": "vLLM：P/D 分离下 decode 实例的已算 token 数误用 prefill 实例的缓存命中",
+      "scenario": [
+        "S2"
+      ],
+      "layers": [
+        "L4"
+      ],
+      "engine": "vLLM PR #78467（main @7214308389、PyTorch 2.14.0+cpu、Python 3.14.9、Ubuntu 24.04.2、16 核 i7-1360P）",
+      "gain": "官方 PR 复现：P/D 分离部署时，`request_prefill_kv_computed_tokens` 在 decode 实例上读到了 prefill 实例的 cache hits，导致上报给调度器/路由的「已算 token」与实际不符。这是跨实例指标串扰，不是单实例的命中统计错误。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：命中统计跨实例串了，上报的已算 token 偏大或偏小。",
+        "consist": "一致性：跨实例共享同一份命中视图会误导路由器与准入逻辑。",
+        "block": "阻塞项：需要把「本实例实际命中的 token」与「对端实例的命中」分开记录。",
+        "engine_change": "需改 vLLM 的指标上报路径做实例隔离，不改模型执行路径。",
+        "active": "PR #78467，2026-12-28 更新，未合入"
+      },
+      "url": "https://github.com/vllm-project/vllm/issues/78467",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1331",
+      "line": "nvidia",
+      "name": "vLLM KV Offload：SimpleCPUOffload 增加驻留占用与 block 生命周期指标",
+      "scenario": [
+        "S1"
+      ],
+      "layers": [
+        "L2"
+      ],
+      "engine": "vLLM PR #72590（close #72587）",
+      "gain": "官方 PR 描述：现有的 `simple_kv_offload_used_blocks` 只统计被在途传输或命中 pin 住的 block，既没有「warm 且可淘汰」的 block，也没有任何生命周期指标，因此「L1 是空的」与「L1 装满在抖动」这两种状态分不开。新增 gauge `cpu_cache_resident_blocks` / `cpu_cache_usable_blocks`（容量减去 null block）/ `cpu_cache_resident_perc`，直方图 `block_lifetime_seconds` / `block_idle_before_evict_seconds` / `block_time_to_first_demand_seconds`，计数 `block_evictions{ever_used}`；Rust 前端注册同名 Prometheus family 与相同 bucket 边界。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：这是可观测性，不是命中率本身。",
+        "consist": "一致性：无需。",
+        "block": "阻塞项：无阻塞；需要 Python 与 Rust 两套前端都实现同名指标，否则指标会缺一半。",
+        "engine_change": "需改 vLLM SimpleCPUOffload 的统计埋点，Python 与 Rust 前端同步，不改模型执行路径。",
+        "active": "PR #72590，未合入"
+      },
+      "url": "https://github.com/vllm-project/vllm/pull/72590",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1332",
+      "line": "nvidia",
+      "name": "vLLM KV Offload：KV cache events/telemetry 的开销需要单独 benchmark",
+      "scenario": [
+        "S3"
+      ],
+      "layers": [
+        "L4"
+      ],
+      "engine": "vLLM issue #78237（相关 #72787/#76640/#78050/#76690）",
+      "gain": "官方 issue 提出：KV cache events 与 telemetry 会在调度与模型执行路径上引入额外开销，需要一个「事件开/关」的对比 benchmark（吞吐与延迟），并且只影响 benchmark 工具、不改运行时行为。本期未给出测量数字。",
+      "evidence": "D",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中率。",
+        "consist": "一致性：无。",
+        "block": "阻塞项：benchmark 工具需要能干净地开关事件发布，否则测不出净开销。",
+        "engine_change": "需在 vLLM benchmark 工具里加开关与对照组，不改运行时路径。",
+        "active": "issue #78237，2026-12-28 更新，未闭环"
+      },
+      "url": "https://github.com/vllm-project/vllm/issues/78237",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1333",
+      "line": "nvidia",
+      "name": "Mooncake TENT：空闲 RDMA worker 主动让出 CPU 核",
+      "scenario": [
+        "S2"
+      ],
+      "layers": [
+        "L4"
+      ],
+      "engine": "Mooncake PR #6830（TransferEngine TENT 路径）",
+      "gain": "官方 PR 实测：进程核数少于 polling 线程数时吞吐崩塌——4 个提交线程各写 28×172,032 字节的批量，在 24 CPU 上 48.8 GB/s、8 CPU 上 8.0 GB/s、4 CPU 上 1.0 GB/s，NIC 侧无超时也无重传。原因是 4 个提交线程加默认 6 个 worker 共 10 个 polling 线程，worker 交完最后一个 slice 后仍按 `grace_period_ns`（5 ms）持续轮询而不放弃核；8 CPU 上 47% 的批量耗时 ≥4 ms，24 CPU 上 p99 是 0.4 ms。改法：`asyncPostSend()`/`asyncPollCq()` 返回是否找到事做，空转一轮后 `std::this_thread::yield()`；新增 `IdleYield` 类规定若该核已失去 ≥1 ms，则需 50 µs 无进展才再次 yield；`waitForBatch()` 与 Python 绑定的 `transferSync`/`batchTransferSync`/`getBatchTransferStatus`/CUDA host callback 四个轮询循环都改为 yield。配置与默认值不变，核够时空闲 worker 仍会轮询到 `grace_period_ns` 结束。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中率，是传输层吞吐。",
+        "consist": "一致性：无。",
+        "block": "阻塞项：默认 polling 线程数（6）与 CPU 核数不匹配时问题最大；核数少于 10 的机器要重点验证。",
+        "engine_change": "需改 Mooncake TransferEngine TENT 的轮询循环与 Python 绑定的等待循环，不改上层 KV 语义。",
+        "active": "PR #6830，未合入"
+      },
+      "url": "https://github.com/kvcache-ai/Mooncake/pull/6830",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1334",
+      "line": "nvidia",
+      "name": "Mooncake TENT：小 RDMA 请求合并成 run 交给 worker",
+      "scenario": [
+        "S2"
+      ],
+      "layers": [
+        "L4"
+      ],
+      "engine": "Mooncake PR #6858（已 closed）",
+      "gain": "官方 PR 实测（两台 RoCE NIC、WRITE、host memory、24 CPU、6 workers、3 轮 × 3 s 取中位）：`submitTransferTasks()` 逐个把单 slice 请求发给 worker，相邻请求的 task/slice 在内存里相邻，小请求时所有 worker 抢同一批 cache line。改法：run 长度取 `requests / (2 × workers)`，至少 1、最多首次 flush watermark；加预取（解析一个 slice 时预取接下来两个需要的）与 slab 复用。4096 × 4 KiB 批量下：1 线程 10.71 → 11.29 GB/s（+5.5%）、2 线程 9.75 → 11.81 GB/s（+21.1%）、4 线程 15.56 → 17.96 GB/s（+15.4%）、8 线程 17.61 → 18.82 GB/s（+6.x%）。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中率，是传输层小包效率。",
+        "consist": "一致性：无。",
+        "block": "阻塞项：合并后单请求的完成延迟会变长（要等 run 结束），延迟敏感场景需要单独评估。",
+        "engine_change": "需改 Mooncake TransferEngine 的提交批处理逻辑，不改上层 KV 语义。",
+        "active": "PR #6858，已 closed（改动已合入）"
+      },
+      "url": "https://github.com/kvcache-ai/Mooncake/pull/6858",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1335",
+      "line": "nvidia",
+      "name": "Mooncake Store：cold read 失效只作用于真正变更或淘汰的 key",
+      "scenario": [
+        "S3"
+      ],
+      "layers": [
+        "L3"
+      ],
+      "engine": "Mooncake PR #7013（FileStorage 路径）",
+      "gain": "官方 PR 实测（4×H200、DeepSeek-V4.1、混合读+写）：`file_storage.cpp` 的 `ColdReadInvalidation` 在构造函数与析构函数里无条件 `inflight_cold_reads_.Clear()`，于是每次 offload/evict/unmap/reclaim/maintenance heartbeat 都会清掉全部在途 cold read。后果是并发的 offload 写入把无关 TP rank 的 cold read singleflight 拆掉，晚到的 TP rank 错过合并、重复分配 staging buffer 并重读同一段 SSD 区段，观测到 **1.13×–1.25× 的物理 NVMe 读放大与 23–66 ms 的尾延迟**；低于水位线的 maintenance heartbeat 还会把在途读清两遍。改法：复用 `read_singleflight.h` 的 `ReadSingleFlight::InvalidateIf`，用 `FlightKeyIntersects()` 解析 `BuildColdReadFlightKey` 的长度前缀小端二进制编码（剥掉 1 字节 `prefer_pinned` 后缀，溢出时做安全边界检查，失败即保守全清）。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：不影响命中数，影响命中后从 SSD 取数的读放大与尾延迟。",
+        "consist": "一致性：singleflight 被误清后，同一区段被多个 rank 重复读，若期间有写入则可能读到不一致的版本。",
+        "block": "阻塞项：失效键的编码格式必须与 singleflight 的键解析严格对应，解析失败要保守处理（全清）而不是漏清。",
+        "engine_change": "需改 Mooncake Store 文件存储层的失效范围判定，不改上层 KV 语义。",
+        "active": "PR #7013，未合入"
+      },
+      "url": "https://github.com/kvcache-ai/Mooncake/pull/7013",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1336",
+      "line": "nvidia",
+      "name": "Mooncake TENT fabric transport：对匿名 host buffer 跳过 smaps 页表遍历",
+      "scenario": [
+        "S2"
+      ],
+      "layers": [
+        "L2",
+        "L4"
+      ],
+      "engine": "Mooncake PR #7024（TransferEngine fabric 路径）",
+      "gain": "官方 PR 实测：EFA 上 fabric transport 为每个注册的 host buffer 查页大小（设备 PTE 预算按页计），要读 `/proc/self/smaps`，内核逐个映射走页表，进程内存越大越慢——Linux 5.15 上 16 GiB 进程时每个 buffer 110–152 ms。classic engine 早在 #4772/#6526 修过同类问题。改法是三级短路：① 用 `PROCMAP_QUERY` 查 `/proc/self/maps`（Linux 6.11 起有）只查一个映射；② `/proc/self/maps` 本身不需要页表遍历，能判断地址是否未映射或映射为私有匿名；③ 退回 `/proc/self/smaps`，只有共享、文件与 hugetlb 映射会走到，且只在 6.11 之前的内核。实测单次查询中位数：5.15 内核 1 GiB 私有匿名 4.7/5.7 ms → 0.014 ms；4 GiB 26/39 ms → 0.014 ms；16 GiB 110/152 ms → 0.014 ms；16 GiB 共享匿名或 hugetlb 110/152 ms 不变；6.18 内核 4 GiB 私有匿名/共享匿名/hugetlb 13 ms → 0.001 ms。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中率，是 buffer 注册阶段的固定开销。",
+        "consist": "一致性：无。",
+        "block": "阻塞项：依赖 Linux 6.11 的 `PROCMAP_QUERY`；更老的内核仍走 smaps，收益不体现。",
+        "engine_change": "需改 Mooncake TransferEngine fabric 路径的页大小查询逻辑，不改上层 KV 语义。",
+        "active": "PR #7024，未合入"
+      },
+      "url": "https://github.com/kvcache-ai/Mooncake/pull/7024",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1337",
+      "line": "nvidia",
+      "name": "Mooncake classic TCP transport：兑现 remote_accessible=false 的隔离承诺",
+      "scenario": [
+        "S2"
+      ],
+      "layers": [
+        "L4"
+      ],
+      "engine": "Mooncake PR #6996",
+      "gain": "官方 PR 复现：`TcpTransport::registerLocalMemory` 直接丢弃 `remote_accessible`（`tcp_transport.cpp:495` 的 `(void)remote_accessible;`），并把每个 buffer 都发布进段描述符；TCP data server 接受发布 buffer 内的任意地址（`validateTcpAddress`，`:307-319`）。#4001（2026-09-11 合入）只在 TENT TCP server 的 READ/WRITE handler 里强制权限，而那只在 `MC_USE_TENT=1` 时生效，默认的 classic `TcpTransport` 没有检查。Store 侧 `real_client.cpp:3521-3522` 用 `RegisterLocalMemory(..., kWildcardLocation, false, true)` 注册每个 dummy client 的共享内存池，Python 默认协议是 `tcp`，对端因此能读到本应 local-only 的值。两个测试臂在 `ce794880339e`（已含 #4001）上均失败、退出码 1。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中率，是隔离语义缺陷。",
+        "consist": "一致性：local-only 内存被远端读到，是权限边界被突破；虽未见 KV 数据错误报告，但同机制的 KV 缓冲同样暴露。",
+        "block": "阻塞项：修复涉及 server 侧的地址校验路径，与 TENT 实现是两套代码，需要分别修。",
+        "engine_change": "需改 Mooncake TransferEngine classic TCP 路径的权限校验，不改上层 KV 语义。",
+        "active": "PR #6996，未合入"
+      },
+      "url": "https://github.com/kvcache-ai/Mooncake/issues/6996",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1338",
+      "line": "nvidia",
+      "name": "Mooncake Store：新增扁平 GetItem 与批量零拷贝范围读",
+      "scenario": [
+        "S2",
+        "S3"
+      ],
+      "layers": [
+        "L4"
+      ],
+      "engine": "Mooncake PR #7008（#6983 的一部分，stacked 在 #6979 的 `da318a6f8` 上，增量 commit `6233f8c11`，13 文件 +1177/-86）",
+      "gain": "官方 PR 描述：新增零拷贝的连续范围读 API，与 `PutItem` + `batch_piece_put` 对称，消除 `get_into_ranges_from_snapshot` 的 3D region-grouping 开销和 `batch_get_session_*` + `batch_get_into_multi_buffer_ranges` 的三段 RPC 生命周期开销（多层 KV 传输场景）。新增 `Client::GetItem { ObjectKey key; SliceBuffer buffer; uint64_t src_offset{0}; }`（带 `ValidatedLength()`）与 `Client::BatchGet(std::span<const GetItem>) -> std::vector<tl::expected<int64_t, ErrorCode>>`（64 位返回支持 >2 GiB 的读）；Master 的 `BatchQuery` 去重但保留同一批里重复 key 的不同 `src_offset`；只过滤完整 `MEMORY` 副本（混合列表如 `[DFS, MEMORY]` 在有完整 MEMORY 时成功，否则返回 `INVALID_REPLICA`）；`MemoryReadGroup` 提升为共享 bounded-chunk 目标分组执行（`ForEachTransferChunk` + `TransferSubmitter::submit_batch`）；校验和与单 slice 本地 hot-cache 重定向只对整对象读生效（`src_offset == 0 && len == object_size`），并修掉了 `RedirectToHotCache` 在 size 不匹配时的既有 refcount 泄漏。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中率，是读路径的协议与开销。",
+        "consist": "一致性：hot-cache 重定向只在整对象读时生效，部分读必须真的落到远端，否则会拿到错位数据。",
+        "block": "阻塞项：与 #6979 的 bounded-chunk 传输执行改动相互依赖，需要一起合入。",
+        "engine_change": "需改 Mooncake Store 客户端 API 与 Master 的 BatchQuery 去重逻辑，不改上层 KV 语义。",
+        "active": "PR #7008，未合入（依赖 #6979）"
+      },
+      "url": "https://github.com/kvcache-ai/Mooncake/pull/7008",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1339",
+      "line": "nvidia",
+      "name": "Mooncake Master：导出 offload 队列的积压指标",
+      "scenario": [
+        "S3"
+      ],
+      "layers": [
+        "L4",
+        "L5"
+      ],
+      "engine": "Mooncake PR #7015（对应 #5458）",
+      "gain": "官方 PR 描述：`LocalSsdTaskDispatcher` 只对 `--offload_on_evict_async` 跟踪 pending 数，eager write-through 与同步 evict 只暴露累计计数，运维看不到还在等待 heartbeat 派发的对象与字节数，也无法判断某个 client 的队列是否卡死。改法：`ClientTaskQueue` 增加 `pending_bytes_` 与按插入序的 `std::list<steady_clock::time_point>`（迭代器存在 `PendingOffload` 上），在 `InsertOffloadLocked`/`ErasePendingLocked`/`SetOffloadingAndTakePending` 增量更新，字节定义与 `CountLocked`、#5076 一致，溢出 `uint64_t` 的入队按 `KEYS_ULTRA_LIMIT` 拒绝；新增 `GetOffloadQueueBacklog()` 聚合 `queued_objects`/`queued_bytes`/`oldest_enqueued_at`；`MasterMetricManager` 导出三个 gauge `master_offload_queue_queued_objects`/`master_offload_queue_queued_bytes`/`master_offload_queue_oldest_pending_age_ms`，在 `/metrics/summary` 与 admin 日志的 `OffloadQueue:` 下也输出；`SetServiceAvailable(false)`、`SetServiceDelegate(nullptr)`、`Stop()` 时归零。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：积压高会让写侧落后于读侧，间接表现为命中率下降。",
+        "consist": "一致性：无。",
+        "block": "阻塞项：字节口径必须与既有 `CountLocked` 一致，否则同一指标两套数字。",
+        "engine_change": "需改 Mooncake Master 的队列统计与指标导出，不改上层 KV 语义。",
+        "active": "PR #7015，未合入"
+      },
+      "url": "https://github.com/kvcache-ai/Mooncake/pull/7015",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1340",
+      "line": "nvidia",
+      "name": "Mooncake Conductor：按 vLLM 的 lookahead token 数匹配 block 哈希",
+      "scenario": [
+        "S3"
+      ],
+      "layers": [
+        "L5"
+      ],
+      "engine": "Mooncake PR #6868",
+      "gain": "官方 PR 复现：vLLM 0.33+ 在跑 EAGLE/EAGLE-3/MTP drafter 时把 block 与后续 token 一起哈希（`num_hash_lookahead_tokens`：单 drafter 1 个 token，多 MTP 更多），而 Conductor 只哈希 block 自身的 token、忽略 `BlockStored.lookahead_token_ids`，两者永不相等，查询报 0 个匹配 token。vLLM 0.33/0.34 可以用 `disable_lookahead_block_hashes` 关掉该行为，0.35 已移除该选项。改法：从 `lookahead_token_ids` 学习每个实例的 lookahead 数量（无需新增配置，有无 drafter 的实例可共享同一个 context，`Query` 按不同数量建多条哈希链）；两个 vLLM codec（`sha256` 与 `sha256_cbor`）用同一规则哈希；只有 device block 才回退为零（vLLM 0.35 的 `LMCacheConnectorV1` 不带该字段）；带 cache layout 的 context 忽略这类事件并限速告警。已知限制：实例的第一个事件之前按无 lookahead 查询；LoRA context 仍不匹配。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：哈希口径不一致会让外部命中率恒为 0，而本地命中率正常，症状极具迷惑性。",
+        "consist": "一致性：不同 drafter 深度、不同 codec 的实例必须各走自己的哈希链，否则会互相误命中。",
+        "block": "阻塞项：需要从事件里学习 lookahead 数量而不是靠配置，实例首个事件之前存在一段「按无 lookahead 查」的窗口。",
+        "engine_change": "需改 Mooncake Conductor 的哈希链构造与事件处理，不改上层 KV 语义。",
+        "active": "PR #6868，未合入"
+      },
+      "url": "https://github.com/kvcache-ai/Mooncake/pull/6868",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1341",
+      "line": "nvidia",
+      "name": "Mooncake Store：持久化优雅卸载意图并淘汰未重挂的 HA standby segment",
+      "scenario": [
+        "S3"
+      ],
+      "layers": [
+        "L4",
+        "L5"
+      ],
+      "engine": "Mooncake PR #6949",
+      "gain": "官方 PR 描述：master 接受 graceful unmount 之后，client 下次 remount 会跳过该 segment；若 primary 在宽限期内重启，被提升的 standby 可能永久保留不可读的副本——`put` 看起来成功，后续 `get` 仍然失败。改法：HA journal 与 standby snapshot 都记录 graceful intent；primary 在 segment 锁下序列化更新、释放锁之后等待持久化；同 generation 的重试要等待未决更新（即使兄弟节点已经挂载该 endpoint）；先释放未用的 journal slot 让无关请求仍能入队；提升时 master 可以立即退休被标记的孤儿，其他 owner 获得 active + suspicion TTL 重新挂载；journal 恢复时重试存活 deadline 并丢弃过期项。旧读者会忽略这个可选标记，而「立即退休」需要升级后的读写双方。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：写成功读失败，表现为「存了但读不到」。",
+        "consist": "一致性：standby 持有不可读副本属于副本状态与 journal 不一致。",
+        "block": "阻塞项：「立即退休」路径要求读写两侧都升级；旧版本读到新标记会忽略。",
+        "engine_change": "需改 Mooncake Store 的 HA journal 与 standby 恢复逻辑，不改上层 KV 语义。",
+        "active": "PR #6949，未合入"
+      },
+      "url": "https://github.com/kvcache-ai/Mooncake/pull/6949",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1342",
+      "line": "nvidia",
+      "name": "Mooncake Store：RDMA 重连要靠 qp_generation 而不是只靠 QP 号",
+      "scenario": [
+        "S2"
+      ],
+      "layers": [
+        "L4"
+      ],
+      "engine": "Mooncake PR #6975（TENT 在 #4965 有类似改动）",
+      "gain": "官方 PR 复现：RDMA endpoint 握手时只要 NIC path 与 QP 号与已有连接相同就保留该连接；Store client 重启后新进程可能两者都相同，而它的包又从序号 0 开始，存储节点 NIC 把首批写当重复丢弃并确认，于是 `put` 返回 0，而后续 `get` 返回的是别的数据。改法：握手带上 `qp_generation`（endpoint 重建 QP 时递增的计数器，改为以 endpoint 创建时间为起点而不是 0），只有 QP 号与 `qp_generation` 都匹配才保留连接。两侧都要升级；未升级的 peer 不带该字段时仍按 QP 号比较。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：写返回成功但内容取不回来，表现为随机读错数据。",
+        "consist": "一致性：重复包被静默确认是最危险的一类——写侧认为成功，存储侧认为重复，数据丢失。",
+        "block": "阻塞项：需要存储节点与客户端同时升级；混版本时旧 peer 仍按 QP 号比较。",
+        "engine_change": "需改 Mooncake Store / TE 的 RDMA 握手协议，不改上层 KV 语义。",
+        "active": "PR #6975，未合入"
+      },
+      "url": "https://github.com/kvcache-ai/Mooncake/pull/6975",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1343",
+      "line": "nvidia",
+      "name": "Mooncake Store：统一有界分块的传输执行与 scatter 快路径",
+      "scenario": [
+        "S2"
+      ],
+      "layers": [
+        "L4"
+      ],
+      "engine": "Mooncake PR #6979（follow-up #6617）",
+      "gain": "官方 PR 描述：一次 `submit_batch` 或 `SubmitScatterNative` 提交几十万个 slice 时，全部 `TransferTask` 列表构建完才发第一个 WR；classic 的 `ScatterTransferOperation` 里每个片段共用 `.task_group_id = 1`，把全部片段合并成一个 `TransferTask`（RDMA 上原子计数争用、TCP 序列串行化），`poll()` 用 10 µs sleep 循环即使开了 `USE_EVENT_DRIVEN_COMPLETION`；`submitNativeScatter` 没有本地拷贝快路径，同进程范围读写仍走 TCP/RDMA 回环而不是 `MemcpyWorkerPool`（`CopyAuto`）；classic TE 与 TENT 的 scatter 等待循环与 deadline 语义也不一致。改法：新增 `MC_STORE_BATCH_CHUNK_SLICES`（默认 4096，0 表示关闭）做有界分块、`ForEachBoundedRange` 共享助手；散射片段的 task group 分组、copy-out 到最终输出、copy stream 与 schedule stream 的事件等待分离（copy-out 用自己的 event 而不是 schedule stream）。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中率，是大批量传输的执行方式。",
+        "consist": "一致性：copy-out 与 copy stream 的事件等待若仍绑在 schedule stream 上，可能读到未完成的拷贝。",
+        "block": "阻塞项：分块大小影响延迟（分块越大切片等待越长），需要按场景调 `MC_STORE_BATCH_CHUNK_SLICES`。",
+        "engine_change": "需改 Mooncake Store/TE 的批量提交与 scatter 执行路径，不改上层 KV 语义。",
+        "active": "PR #6979，未合入"
+      },
+      "url": "https://github.com/kvcache-ai/Mooncake/pull/6979",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1344",
+      "line": "nvidia",
+      "name": "Mooncake Conductor：把晚注册的引擎挂到已激活的部署上",
+      "scenario": [
+        "S3"
+      ],
+      "layers": [
+        "L5"
+      ],
+      "engine": "Mooncake PR #7016（fixes #7014；与 #6738 改同样两个文件，可能文本冲突）",
+      "gain": "官方 PR 复现：用 grouped matching 的模型（如 GLM-5.3-Flash）时，context 的部署已经激活之后才注册的引擎，如果自己不发送 `kv_cache_layout` 声明就永远挂不上——`PropagateDeployment()` 只到达已订阅的引擎，晚到的引擎保留一个「unavailable」的占位 layout，查询报 0 命中，事件一直排队直到启动缓冲溢出。改法：`EventManager::SubscribeToService()` 在持有 `mu_` 时把新注册的 vLLM/SGLang 引擎挂到 context 的活动部署上（`PropagateDeployment()` 也取 `mu_`，并发声明不会漏掉新引擎）；引擎自己的声明仍按原有方式校验。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：外部命中恒为 0，而本地命中正常；根因是引擎没挂上而不是哈希或布局不匹配。",
+        "consist": "一致性：占位 layout 会被当成真实布局参与匹配。",
+        "block": "阻塞项：与 #6738 改同样两个文件，合并时可能文本冲突。",
+        "engine_change": "需改 Mooncake Conductor 的事件订阅与部署传播逻辑，不改上层 KV 语义。",
+        "active": "PR #7016，未合入（fixes #7014）"
+      },
+      "url": "https://github.com/kvcache-ai/Mooncake/pull/7016",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1345",
+      "line": "nvidia",
+      "name": "Mooncake Store：Upsert 覆盖与替换时把 REMOVE 持久化再释放缓冲",
+      "scenario": [
+        "S3"
+      ],
+      "layers": [
+        "L4",
+        "L5"
+      ],
+      "engine": "Mooncake PR #6771",
+      "gain": "官方 PR 描述：已发布对象的内存缓冲可能在 durable `OpType::REMOVE` 落到 HA OpLog 之前被释放复用。改法：新增 `ObjectMetadata::ever_published_to_oplog` 标志（在 `PutEnd`/`UpsertEnd`、`AddReplicaForRetainedClient`、cold write recovery、`CopyEnd`、`MoveEnd`、`NotifyPromotionSuccess` 以及 standby 恢复时置位）；`DiscardExpiredProcessingReplicas()` 在 `(had_complete_replica || ever_published_to_oplog) && ha_journal_.IsActive()` 时用 `AppendOpLogWithDurableFinalize()` 持久化；新增 `PersistRemoveAndDeferReplicaDiscard()` 用 `ReserveBatchOpLogSlot()` + `AppendReservedOpLogWithDurableFinalize(OpType:: REMOVE, ...)`，OpLog 预留或追加失败时不调 `pop_replicas()`/`accessor.BeforeReplace()`，原对象保持不动；旧副本在 durable 回调前继续 pin，避免替换分配失败时缓冲被复用。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中率，是覆盖写的持久化时序。",
+        "consist": "一致性：REMOVE 未持久化就释放缓冲，会让后来的读者拿到旧对象或半新半旧的内容。",
+        "block": "阻塞项：OpLog 的槽位预留是有界资源，预留失败时必须保守地保持原对象不动。",
+        "engine_change": "需改 Mooncake Store 的对象元数据与 HA OpLog 写入路径，不改上层 KV 语义。",
+        "active": "PR #6771，未合入"
+      },
+      "url": "https://github.com/kvcache-ai/Mooncake/pull/6771",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1346",
+      "line": "nvidia",
+      "name": "Mooncake TENT：SIEVE 淘汰时修掉悬垂迭代器",
+      "scenario": [
+        "S2"
+      ],
+      "layers": [
+        "L4"
+      ],
+      "engine": "Mooncake PR #6775",
+      "gain": "官方 PR 描述：`SIEVEEndpointStore::detachVictim()` 里 `hand_ = (o == fifo_list_.begin() ? --fifo_list_.end() : std::prev(o));` 在 size 为 1 或淘汰队头时指向已删节点（use-after-free）。改法：与同文件的 `remove()` 一致，`hand_` 重置为 `std::nullopt`；`rdma_transport.cpp` 的 `convertConfToRdmaParams()` 增加 `endpoint.endpoint_store_cap <= 0` 校验并返回 `Status::InvalidArgument`；`FIFOEndpointStore` 与 `SIEVEEndpointStore` 的构造函数把 `max_size_` 夹到 `max(1, max_size)`。新增三个单测：单容量反复淘汰安全、零上限夹到 1 且不空转、淘汰队头后 `hand_` 仍可用于下次淘汰。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中率。",
+        "consist": "一致性：无（这是内存安全缺陷，不是数据错误）。",
+        "block": "阻塞项：零容量 endpoint 若不夹到 1，淘汰循环会空转。",
+        "engine_change": "需改 Mooncake TE 的 endpoint 存储淘汰逻辑，不改上层 KV 语义。",
+        "active": "PR #6775，未合入"
+      },
+      "url": "https://github.com/kvcache-ai/Mooncake/pull/6775",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1347",
+      "line": "nvidia",
+      "name": "Mooncake TENT：RDMA worker 的在途集合改掉 UAF 与 ABA 竞态",
+      "scenario": [
+        "S2"
+      ],
+      "layers": [
+        "L4"
+      ],
+      "engine": "Mooncake PR #6769",
+      "gain": "官方 PR 描述：每个 worker 的在途 slice 集合用裸指针，存在 use-after-free 与 ABA 竞态。改法：给 `RdmaSlice` 加 `inflight_set_refs`（`std::atomic<int>`，紧邻 `completions_owed`）；`InflightSliceSet::insert()` 改返回 bool（仅新插入时为 true），所有插入与删除都走 `insertInflightSet()`/`eraseInflightSet()`/`eraseInflightSetTerminal()`；首次发布用普通 `store(1, release)` 而不是 `fetch_add`；批量完成路径 `flush_run()` 在 `acknowledgeBatch()` 之后、`completions_owed.fetch_sub(1)` 之前把 slice 移出集合，`eraseInflightSetTerminal()` 在 `inflight_set_refs.load(acquire) == 1` 时用 `store(0, release)`；`freeSubBatch()` 与 `reapOrphanSlices()` 在 `inflight_set_refs > 0` 时保留 slice（即使 `completions_owed == 0` 或 `ep_weak_ptr.expired()`）；`drainReclaimed()` 顶部加 `if (!worker.reclaim_pending.load(acquire)) return;` 快路径。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中率。",
+        "consist": "一致性：引用计数与完成计数的顺序错了，会让 slice 在仍被引用时被回收。",
+        "block": "阻塞项：涉及内存序（release/acquire）配对，改动需与 RDMA 完成回调的并发模型一起验证。",
+        "engine_change": "需改 Mooncake TE 的 RDMA 完成与回收路径，不改上层 KV 语义。",
+        "active": "PR #6769，未合入"
+      },
+      "url": "https://github.com/kvcache-ai/Mooncake/pull/6769",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1348",
+      "line": "nvidia",
+      "name": "Mooncake Store：非碰撞的 NVMe 错误不再被当成 slot_collision 重试",
+      "scenario": [
+        "S3"
+      ],
+      "layers": [
+        "L3",
+        "L4"
+      ],
+      "engine": "Mooncake PR #6663",
+      "gain": "官方 PR 描述：`LocalNvmeKvPolicy::HandleWriteFailure`（`nvme_kv/backend.cpp:391-396, 452-454`）有两处标志位错误——chunk 的 `StoreBatch` 返回 `OBJECT_ALREADY_EXISTS` 而 `ResolveExistingObject()` 因非碰撞错误失败时，仍然把 `slot_collision` 置为 true；chunk 碰撞置 true 后，`resolve_existing_root()` 失败时覆盖了 `write_error` 却没有复位该标志。两条路径最后都走到 `if (slot_collision) continue;`（`:465`）而不是 `return tl::make_unexpected(write_error)`（`:468`），于是真实的 NVMe/读错误被吞掉、slot 重试被浪费，全部失败时还会返回空的 `NvmeKvPutResult{}`。改法：把 `slot_collision = true;` 移进 else 分支，并在 `!existing_res` 时复位为 false。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：写失败被当成「已存在」重试，最终可能以空结果返回，表现为「存了但读不到」。",
+        "consist": "一致性：吞掉的错误让调用方以为成功，是典型的静默数据丢失路径。",
+        "block": "阻塞项：无外部依赖，属局部标志位修复。",
+        "engine_change": "需改 Mooncake Store 的 NVMe KV 写失败处理，不改上层 KV 语义。",
+        "active": "PR #6663，未合入"
+      },
+      "url": "https://github.com/kvcache-ai/Mooncake/pull/6663",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1349",
+      "line": "nvidia",
+      "name": "Mooncake Store：把 put 的分配限定在显式命名的 memory segment 内",
+      "scenario": [
+        "S3"
+      ],
+      "layers": [
+        "L5"
+      ],
+      "engine": "Mooncake PR #5715（对应 #5677）",
+      "gain": "官方 PR 描述：session-affinity router 可以用 `ReplicateConfig.allowed_memory_segments` 限制新 put 的分配范围；没有可用段时该 key 返回 `NO_AVAILABLE_HANDLE`，即便其它段还有空间。不设该字段时仍是 best-effort 放置。`ReplicaAllocator` 在放置读锁下解析允许的逻辑名，在该集合内应用候选类型、排除项、fabric 约束与 HCA 偏好，host 局部性或 fallback 都不会把未列出的段加进来，列表内分配失败也不会请求全池淘汰，高水位检查照旧；批量放置按输入序返回且失败后继续。原生客户端用 `PutStartStrict`/`BatchPutStartStrict`，老 master 返回 `RPC_NOT_SUPPORTED`；allowlist 用 V8 线版本（早期修订用过 V7，需重建双方）；strict put 会跳过 Direct SSD 分配，Piece Put 对带 allowlist 的请求返回 `NOT_SUPPORTED`；Upsert、显式 NoF、DFS 与共享 NVMe KV 写、cold weight import、dummy proxy 都不支持。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：把写入限定在某几段，是为了让特定后端（远端段）承担特定前缀，避免数据落在不适用的层。",
+        "consist": "一致性：分配受限后，被排除的段里不会再出现新对象，副本分布与预期可能不同。",
+        "block": "阻塞项：allowlist 需要 V8 线版本的 master 与客户端；很多写入路径（Upsert、Piece Put、DFS）不支持 allowlist。",
+        "engine_change": "需改 Mooncake Store 的放置器与客户端协议，不改上层 KV 语义。",
+        "active": "PR #5715，未合入"
+      },
+      "url": "https://github.com/kvcache-ai/Mooncake/pull/5715",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1350",
+      "line": "nvidia",
+      "name": "Mooncake Store：批量本地拷贝准备与远端范围读合并执行",
+      "scenario": [
+        "S2"
+      ],
+      "layers": [
+        "L4"
+      ],
+      "engine": "Mooncake PR #6957",
+      "gain": "官方 PR 描述：`get_into_ranges` 是 layer-wise 与 TP-split KV 加载用的多 buffer 多 key 范围读路径，单次调用可跨数百上千个片段。原实现为每片段克隆 `ResolvedObject` 并串行 `execute_range_read`：远端片段每片段一次 RTT（`allocate_batch`/`submit_with_hints`/`wait_for_peer_batch`/`free_batch` 各一次并重开段元数据与目标 chunk）；本地片段每片段四次取 `StoreState` 锁，而且 `memcpy` 期间持锁。改法：新增 `execute_range_reads_batched()`，零片段级克隆、单锁准备本地拷贝并在锁外执行 `memcpy`、远端按 `remote_batch_chunk_limit`（尊重 `BandwidthShaping`）分块成批并做部分错误隔离。配套 #6841 的路由查找批量化。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中率，是范围读的批量化。",
+        "consist": "一致性：部分错误隔离意味着单个片段失败不会让整批失败，调用方必须能区分「整批失败」与「部分失败」。",
+        "block": "阻塞项：锁外 `memcpy` 期间底层对象可能被并发改动，需要确认 `StoreState` 的引用语义。",
+        "engine_change": "需改 Mooncake Store 的范围读实现与路由查找，不改上层 KV 语义。",
+        "active": "PR #6957，未合入"
+      },
+      "url": "https://github.com/kvcache-ai/Mooncake/pull/6957",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1351",
+      "line": "nvidia",
+      "name": "Mooncake PG：AllGather 的本地切片直接写进 CUDA 输出",
+      "scenario": [
+        "S2"
+      ],
+      "layers": [
+        "L4"
+      ],
+      "engine": "Mooncake PR #6757",
+      "gain": "官方 PR 实测（两张 A100，AllGather 与 4 个 GEMM 并发）：双 rank CUDA AllGather 里 peer kernel 已经把本 rank 的贡献本地写出，host 路径却写进接收 staging 再拷一次。改后每 rank 64 MiB 的 copy-back 请求从 128 MiB 降到 64 MiB，NVLink 上的字节数不变。中位配对步延迟在 24 MiB 时降 6.64%、64 MiB 时降 5.77%，两个尺寸各 16 对全部改善。仅在多 chunk eager、输入输出不相交、两个 target 且 peer 已映射时可用；in-place、capture、单 chunk、映射不全仍走 staging 路径。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中率。",
+        "consist": "一致性：无。",
+        "block": "阻塞项：可用条件很窄（多 chunk eager + 输入输出不相交 + peer 已映射），eager 与 capture 场景需要分别确认。",
+        "engine_change": "需改 Mooncake 的 AllGather host 路径，不改上层 KV 语义。",
+        "active": "PR #6757，未合入"
+      },
+      "url": "https://github.com/kvcache-ai/Mooncake/pull/6757",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1352",
+      "line": "nvidia",
+      "name": "NIXL UCX：建 worker 时校验实际拿到的线程模式",
+      "scenario": [
+        "S2"
+      ],
+      "layers": [
+        "L4"
+      ],
+      "engine": "NIXL PR #3040（fixes #3000；测试用 UCX 1.24 带/不带 `--enable-mt` 各构建一次）",
+      "gain": "官方 PR 描述：没有用 `--enable-mt` 构建的 UCX（其 RPM spec 默认如此）在 NIXL 请求 `UCS_THREAD_MODE_MULTI` 时，仍会以 `UCS_THREAD_MODE_SINGLE` 创建 worker 并报成功。改法：在 `nixlUcxWorker` 构造函数里用 worker 自身查询（`ucp.h` 推荐 `ucp_worker_query`）拿到实际线程模式，不达请求级别就让创建 backend 失败，错误信息指明「UCX worker ... needs thread mode multi but got single, UCX must be built with --enable-mt」。**行为变更**：read-write sync 模式、`num_threads > 0` 或 device proxy 这三种配置现在创建 backend 就失败（即使应用只用单线程）；sync 模式 `STRICT`/`NONE` 且无额外线程照旧可用。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中率。",
+        "consist": "一致性：后台 progress 线程与调用线程并发访问会违反 UCP 的线程保证，后果是数据竞争而非可见错误。",
+        "block": "阻塞项：这是破坏性变更，默认构建 UCX 的发行版（如某些 RPM spec）会从「静默降级」变成「直接失败」，部署前必须确认 UCX 的构建选项。",
+        "engine_change": "需改 NIXL UCX 插件的 worker 创建校验，不改上层 KV 语义。",
+        "active": "PR #3040，2026-12-28 更新，已 closed（修复合入）"
+      },
+      "url": "https://github.com/ai-dynamo/nixl/pull/3040",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1353",
+      "line": "nvidia",
+      "name": "NIXL UCX：status() 保留并记录失败的传输请求",
+      "scenario": [
+        "S2"
+      ],
+      "layers": [
+        "L4"
+      ],
+      "engine": "NIXL PR #2806",
+      "gain": "官方 PR 描述：flush 完成后失败的数据请求既不被 release 也不留在 `requests_` 里，随后 `requests_.resize(incomplete_reqs)` 直接把它丢掉——错误被遗忘（后续 `status()` 会返回 `NIXL_SUCCESS`），而且 `ucp_request_t` 不再可达而 `release()` 只遍历 `requests_`，于是每次失败都泄漏一个 request。改法：ERR 分支保留请求并按名字记日志，同时记下 endpoint flush 完成时仍有数据请求在途的情况；新增 plugin 本地的 `toStringView(nixl_status_t)` 与 `operator<<`；返回值语义不变（仍由 `checkConnection(ret)` 决定）。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中率。",
+        "consist": "一致性：失败被报告为成功，调用方会以为 KV 已就绪而提前使用。",
+        "block": "阻塞项：改动本身很局部，但会改变既有日志输出量（每次失败多一行）。",
+        "engine_change": "需改 NIXL UCX 插件的 flush 完成与状态查询路径，不改上层 KV 语义。",
+        "active": "PR #2806，未合入"
+      },
+      "url": "https://github.com/ai-dynamo/nixl/pull/2806",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1354",
+      "line": "nvidia",
+      "name": "NIXL：genNotif 支持 completion monitor 以报告发送完成",
+      "scenario": [
+        "S2"
+      ],
+      "layers": [
+        "L4"
+      ],
+      "engine": "NIXL PR #2954（属 #2808）",
+      "gain": "官方 PR 描述：`genNotif` 接受可选的 `monitor`（与 #2761 的 `postXferReq` 同一套）。`genNotif` 返回 `NIXL_SUCCESS` 且带 monitor 时，monitor 稍后报告该通知的最终发送状态，等待时返回 `req` 为 null 的 `nixlXferCompletion`。通知完成按 `genNotif` 的发送顺序返回，仍在飞的会压住后面的。发送方可以用「位置对应」把完成与发送对上。`NIXL_SUCCESS` 只表示本地发送完成（UCX active message 回调），backend 不再持有该消息，因此 `invalidateRemoteMD` 无法取消它，也不表示远端已收到。若 `invalidateRemoteMD` 强关 endpoint 而通知还在队列，完成会带 `NIXL_ERR_REMOTE_DISCONNECT`（来自 `UCS_ERR_CANCELED`），此前这只在日志里显示为「UCX AM send failed with status -16」。一次性失败的发送由 `genNotif` 直接返回错误、不挂 monitor；没有 `COMPLETION` 能力的后端传 monitor 会返回 `NIXL_ERR_NOT_SUPPORTED`（指 UCX 里没有 progress 线程的 engine）。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中率。",
+        "consist": "一致性：通知「本地已发」不等于「远端已收」，用完成回调当送达确认会误判。",
+        "block": "阻塞项：需要后端支持 COMPLETION 能力，不支持的返回 `NIXL_ERR_NOT_SUPPORTED`，调用方要能降级。",
+        "engine_change": "需改 NIXL 的 genNotif 接口与 UCX 插件实现，不改上层 KV 语义。",
+        "active": "PR #2954，未合入，属 #2808"
+      },
+      "url": "https://github.com/ai-dynamo/nixl/pull/2954",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1355",
+      "line": "nvidia",
+      "name": "NIXL UCX：通过强关 endpoint 取消挂死的传输",
+      "scenario": [
+        "S2"
+      ],
+      "layers": [
+        "L4"
+      ],
+      "engine": "NIXL PR #3048（draft，依赖 #3019 与 openucx/ucx#12716）",
+      "gain": "官方 PR 描述：对不再应答的 peer 的传输永远处于 in progress，`cancelXferReq()` 无效、release 被拒，buffer 无法再用（vLLM 因此一直留着 KV block 直到重启，见 vllm#59872）。UCX 无法取消单个 READ/WRITE，但强关 endpoint 会取消其上全部请求。改法：`cancelXfer()` 启动该关闭，`checkXfer()` 只有在该传输的全部 UCX 请求结束后才返回 `NIXL_ERR_CANCELED`（依赖 #3019 的请求跟踪）；同 endpoint 上的其它传输会以 `NIXL_ERR_REMOTE_DISCONNECT` 失败、peer 需要重新加载；`cancelXferReq()` 改为独占 agent 锁；`XFER_CANCEL` 在 `ucx_error_handling_mode=none` 下不报；WRITE 已经发出的数据仍可能到达 peer。80 次压测通过 79 次；RDMA 与 GPU 内存路径未测。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中率。",
+        "consist": "一致性：同 endpoint 上的其它传输会一并失败，peer 需要重新加载元数据。",
+        "block": "阻塞项：强依赖 #3019 的请求跟踪与 openucx/ucx#12716（否则连接中取消会在 UCX 内崩溃）；已发出的 WRITE 数据仍可能落地。",
+        "engine_change": "需改 NIXL UCX 插件的取消语义与 agent 锁粒度，不改上层 KV 语义。",
+        "active": "PR #3048，draft，未合入"
+      },
+      "url": "https://github.com/ai-dynamo/nixl/pull/3048",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1356",
+      "line": "nvidia",
+      "name": "NIXL：etcd 元数据后端改用专用 asio I/O 线程",
+      "scenario": [
+        "S3"
+      ],
+      "layers": [
+        "L5"
+      ],
+      "engine": "NIXL PR #2857",
+      "gain": "官方 PR 描述：`nixlMDManager` 本来就持有一条 I/O 线程、TCPStore 后端也把工作 post 到那里，etcd 后端却另有自己的私有 `nixlMetadataWorker`（跑 etcd 调用并轮询 `serviceEvents()` 排空 etcd 删除的 agent 列表），DELETE 只在下次轮询生效，最长延迟 `workerDelay_`。改法：`nixlEtcdMetadataBackend` 接 manager 的 `asio::io_context`（`makeBackend` 在设 `NIXL_ETCD_ENDPOINTS` 时传入），`announceAgent`/`sendLocal`/`sendLocalPartial`/`fetchRemote`/`invalidateLocal` 全部 `asio::post`；etcd watcher 回调仍不能自己改元数据，DELETE 时 post 一个 handler 擦掉 agent watcher 并调 `ctx_.invalidateRemoteMD`；`invalidatedAgents_`、其互斥锁、`processInvalidatedAgents` 与 `serviceEvents` 全部删除。少一条线程、一个队列和一把锁。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：元数据删除的延迟直接影响远端命中的可见性——对端在删除生效前仍可能查到已失效的条目。",
+        "consist": "一致性：DELETE 延迟期内远端可能命中一个即将消失的条目，属于短窗口的元数据不一致。",
+        "block": "阻塞项：etcd watcher 回调不能直接改元数据，必须经 io_context post 回管理线程。",
+        "engine_change": "需改 NIXL 的 etcd 元数据后端与 manager 的线程模型，不改上层 KV 语义。",
+        "active": "PR #2857，未合入"
+      },
+      "url": "https://github.com/ai-dynamo/nixl/pull/2857",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1357",
+      "line": "nvidia",
+      "name": "NIXL：Valkey storage plugin 用 valkey-glide 的 RDMA 直读远端对象",
+      "scenario": [
+        "S3"
+      ],
+      "layers": [
+        "L5"
+      ],
+      "engine": "NIXL PR #2577（依赖 valkey-glide `v2.6.0-rc2`；valkey-large-object 模块尚无 release/tag）",
+      "gain": "官方 PR 描述：`OBJ_SEG` 描述符映射到跑 valkey-large-object 模块的 Valkey server 对象，payload 不走 RESP，server 用 valkey-glide 的 RDMA C API 直接读写注册的 NIXL buffer（AWS EFA 或 libfabric 的 `tcp` provider）。映射关系：NIXL `OBJ_SEG` ↔ Valkey key（`key_prefix` + `metaInfo` 或十进制 `devId`）、`NIXL_WRITE`/`NIXL_READ` ↔ `BLOB.RDMA_SET`/`BLOB.RDMA_GET`、`queryMem` ↔ `BLOB.INFO key LEN`（对所有 key 流水线）。本地内存只有 `DRAM_SEG`（GLIDE 目前只能注册 host memory，没有 `FI_HMEM`）。支持 standalone 与 cluster（`cluster_mode`）、TLS（`tls=off|on|insecure`）与 ACL（`username`/`password`）。每个 worker 线程独占一个阻塞的 GLIDE client，`num_workers` 决定并发传输数；`registerMem` 从调用线程向每个 worker 的 client 注册。`transfer_timeout_ms` 默认关闭，开启后看门狗会关掉卡住 worker 的 RDMA region、该请求失败并重连 worker。构建为动态或静态 plugin，需要 `-Dglide_path=<prefix>` 指向 GLIDE 的 `ffi` 静态库（`--features rdma` 构建）、cbindgen 头与 `connection_request.proto`，构建时还需要 `protoc` 与 libprotobuf。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：命中判定落在 Valkey 侧的 key 上，与 NIXL 自身的 meta 机制不同。",
+        "consist": "一致性：远端对象生命周期由 Valkey 的大对象模块管理，租约语义与 NIXL 的其他后端不通用。",
+        "block": "阻塞项：依赖 valkey-glide `v2.6.0-rc2` 发布与 valkey-large-object 模块的可用性；只支持 host memory，没有 `FI_HMEM`。",
+        "engine_change": "需在 NIXL 里新增 Valkey storage plugin，构建时需要额外的 GLIDE 依赖。",
+        "active": "PR #2577，未合入"
+      },
+      "url": "https://github.com/ai-dynamo/nixl/pull/2577",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1358",
+      "line": "nvidia",
+      "name": "NIXL：getXferStatus 增加逐条状态码的批量重载",
+      "scenario": [
+        "S2"
+      ],
+      "layers": [
+        "L4"
+      ],
+      "engine": "NIXL PR #1274",
+      "gain": "官方 PR 描述：现有 `getXferStatus()` 只返回批量传输的整体状态。新增 `getXferStatus(nixlXferReqH*, std::vector<nixl_status_t>&)`、新状态 `NIXL_IN_PROG_WITH_ERR`（值 2，表示仍在进行但至少有一条已失败）；S3/Object 后端用 `shared_future` 实现 `checkXferList`；Rust 绑定新增 `get_xfer_status_list()` 与 `XferStatus::InProgressWithError`；Python 绑定新增 `getXferStatusList()` 返回 `(overall_status, entry_status_list)`；C API 包 `nixl_capi_get_xfer_status_list`；不支持的后端返回 `NIXL_ERR_NOT_SUPPORTED` 供调用方回退。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中，��是传输完成状态的可观测性。",
+        "consist": "一致性：逐条状态让调用方能区分「哪一条失败」，避免把部分失败当成整体成功。",
+        "block": "阻塞项：不支持的后端要能优雅回退到整体状态。",
+        "engine_change": "需改 NIXL 的 C++/Rust/Python/C API 四层绑定，不改上层 KV 语义。",
+        "active": "PR #1274，未合入"
+      },
+      "url": "https://github.com/ai-dynamo/nixl/pull/1274",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1359",
+      "line": "nvidia",
+      "name": "LMCache：prefill 端写入的 L1 KV 在读者拿锁前保持 pin 住",
+      "scenario": [
+        "S3"
+      ],
+      "layers": [
+        "L2"
+      ],
+      "engine": "LMCache PR #7829（新增 connector extra config `lmcache.mp.pin_prefill_writes`，默认 false，只用在 prefill 端）",
+      "gain": "官方 PR 复现：共享 LMCache server 的 MP PD 分离流程里，prefill 写入的 chunk 在 decode 真正读取之前可能被淘汰——写侧不加锁，只有读侧拿读锁时保护，窗口内任何淘汰都会让 decode 未命中并重算，卸载白做。改法：开启后 prefill 端每次 store 都带 `lmcache.mp.pin_prefill_writes=true` 标记；服务端对带标记的 store 在准入完成时原子地让每个 key 常驻并持读锁，同时记录 pending pin（创建时间与锁计数），记录写在 store-finished 事件发布之前；同 server 上的 lookup 拿到自己的读锁时移交 pending pin（丢一个 pin、释放一个读锁），重复移交幂等；超过 L1 读 TTL 的 pin 被丢弃且不释放任何东西。复现规模：1 GB 的 L1 server、两个约 8k token 的 prompt，第二个 prompt 填满 L1 后 decode 只找到 31 个 chunk 中的 12 个，本地重算 5105 个 token。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：命中在写入与读取之间的窗口里被淘汰，表现为偶发整段重算。",
+        "consist": "一致性：pending pin 的移交必须与读锁的获取原子，否则会出现「读到一半被淘汰」。",
+        "block": "阻塞项：默认关闭，需要两端同时打开（prefill 端打标记、server 端支持 pending pin）；只支持 MP PD 分离流程，两 server 的 NIXL 流程不受影响。",
+        "engine_change": "需改 LMCache 的 MP connector 协议与服务端 store/lookup 路径的锁语义。",
+        "active": "PR #7829，未合入"
+      },
+      "url": "https://github.com/LMCache/LMCache/pull/7829",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1360",
+      "line": "nvidia",
+      "name": "LMCache：prefill 写入的 KV 在 decode 读取前被淘汰",
+      "scenario": [
+        "S3"
+      ],
+      "layers": [
+        "L2"
+      ],
+      "engine": "LMCache issue #7817（MP PD 分离，见 #4085）",
+      "gain": "官方 issue 复现：chunk 提交时不加锁，只有 decode 真正读取时才拿读锁；这个窗口内任何淘汰都会丢数据——decode 变成未命中、重算、卸载白做。影响共享 LMCache server 的 PD 流程（`examples/disagg_prefill_mp`）；两 server 的 NIXL 流程不受影响，因为配置门默认关闭、各 server 的 store 留在本地。最新 dev（`04f6f001`，2026-12-24）的状态：MP store 走 LMCache 路径与 ServerTransfer commit（inline 与 shm 两种）都以普通 `finish_write` 结束、没有保护；`L1Manager.finish_write_and_reserve_read()` 是原子的，但只被 prefetch 与 L2 serde 使用，MP 不用；`StorageManager` 没有可预留的 finish API；淘汰检查只跳过被读锁住的 key。修法方向：在 `StorageManager` 上加 owner 感知的原子「finish write 并为读预留」API（派发到 `base.py:685` 已被 shadow 覆盖的 per-L1 `L1Manager` 原语），两条 MP store 路径改用它。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：命中被淘汰，表现为解码侧未命中并重算。",
+        "consist": "一致性：写侧与读侧之间没有互斥，淘汰与读取可以交错。",
+        "block": "阻塞项：需要在 `StorageManager` 层新增原子「写完并预留读」的 API，两条 MP store 路径都要改。",
+        "engine_change": "需改 LMCache 的 StorageManager 与 MP connector 提交路径。",
+        "active": "issue #7817，2026-12-24 复现，未修复"
+      },
+      "url": "https://github.com/LMCache/LMCache/issues/7817",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1361",
+      "line": "nvidia",
+      "name": "LMCache：把一份 DRAM 预算在 L1 与 dram 二级层之间切分",
+      "scenario": [
+        "S1",
+        "S3"
+      ],
+      "layers": [
+        "L2"
+      ],
+      "engine": "LMCache PR #7721（默认关闭）",
+      "gain": "官方 PR 描述：此前 L1（raw KV，用于 staging 与热命中）与 `dram` L2（压缩 KV）分别由 `--l1-size-gb` 与 adapter 的 `max_size_gb` 定尺寸，两份预算相加可能超出机器内存。本 PR 允许给一份总预算与切分比例，并可在分配失败时淘汰 L1。用法示例：`--total-memory-budget-gb 400 --l1-fraction 0.25 --l2-adapter '{\"type\":\"dram\",\"eviction\":{\"eviction_policy\":\"LRU\",\"trigger_watermark\":0.8,\"eviction_ratio\":0.2},\"serde\":{\"type\":\"accel_kv_compress\",\"backend\":\"iaxl\",\"dtype\":\"bfloat16\"}}'`。参数表：`--total-memory-budget-gb` 默认 0（关闭），开启时覆盖 `--l1-size-gb` 与首个 dram L2 的 `max_size_gb`；`--l1-fraction` 默认 0.3；`--l1-high-watermark` 默认 0.8。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：切分比例直接决定热命中层大小，比例给 L1 太多会挤掉压缩层容量。",
+        "consist": "一致性：无。",
+        "block": "阻塞项：默认关闭；开启后 `--l1-size-gb` 与 dram L2 的 `max_size_gb` 会被覆盖，部署参数需要重新规划。",
+        "engine_change": "需改 LMCache 的内存预算分配逻辑与命令行参数，不改模型执行路径。",
+        "active": "PR #7721，未合入"
+      },
+      "url": "https://github.com/LMCache/LMCache/pull/7721",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1362",
+      "line": "nvidia",
+      "name": "LMCache：新增 in-DRAM 二级层适配器（dram）",
+      "scenario": [
+        "S3"
+      ],
+      "layers": [
+        "L2"
+      ],
+      "engine": "LMCache PR #7716（注册为 L2 adapter 类型 \"dram\"）",
+      "gain": "官方 PR 描述：新增 `DramL2Adapter`，把 KV 对象以 `bytes` 形式存在 host DRAM 的 `OrderedDict` 里，上限 `max_size_gb`。会超预算的 store 会跳过该 key 并告警，淘汰交给 L2 淘汰控制器（adapter 通过 stored/accessed/deleted 通知保持其知情）。每个操作在调用线程完成并立即触发 event fd。零拷贝 bytes API：`submit_store_bytes()`/`load_bytes()` 收发 `bytes` 不拷贝，加载出来的 `bytes` 在 key 被删或淘汰后仍然有效；与文件系统适配器一样 `submit_unlock()` 是空操作，lookup 与 load 之间被淘汰的 key 会变成未命中而不是脏数据。用法：`--l2-adapter '{\"type\":\"dram\",\"max_size_gb\":64}'`，测试见 `tests/v1/distributed/test_dram_l2_adapter.py`。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：这是一个真实的二级层，命中与否取决于容量与淘汰策略。",
+        "consist": "一致性：`submit_unlock()` 为空操作，lookup 与 load 之间被淘汰的 key 会变成未命中而不是读到脏数据——这是刻意的安全取舍。",
+        "block": "阻塞项：只支持 host DRAM 驻留，超预算的 store 直接跳过并告警（静默丢数据风险）。",
+        "engine_change": "需改 LMCache 的 L2 adapter 注册表与新增 dram 适配器实现。",
+        "active": "PR #7716，未合入"
+      },
+      "url": "https://github.com/LMCache/LMCache/pull/7716",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1363",
+      "line": "nvidia",
+      "name": "LMCache：accelkvcompress 的流水线解压与层间重叠",
+      "scenario": [
+        "S1"
+      ],
+      "layers": [
+        "L3"
+      ],
+      "engine": "LMCache PR #7720（`pipelined_load: true`，依赖 `SerdeProcessor.submit_pipelined_deserialize()` 新钩子）",
+      "gain": "官方 PR 描述：`pipelined_load: true` 时，accel_kv_compress 报告 load 完成即表示压缩字节已在 L1，后台按 group 解压；层间取回（layer-wise retrieve）时可以在把第 g 个 layer group 拷到 GPU 的同时解压第 g+1 个。用法：lmcache server `--l2-store-policy skip_l1 --l2-prefetch-policy skip_l1 --l2-adapter '{\"type\":\"dram\",\"max_size_gb\":300,\"serde\":{\"type\":\"accel_kv_compress\",\"backend\":\"iaxl\",\"dtype\":\"bfloat16\",\"max_workers\":8,\"num_groups\":16,\"pipelined_load\":true}}'`。`num_groups` 等于层数除以 layer-wise batch size（Qwen3-32B 64 层、batch_layers 4 → 16 组），`num_groups: 1` 时没有重叠。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中，是解压与拷贝的重叠。",
+        "consist": "一致性：报告完成与真正可读之间存在时间差，调用方不能把「load 完成」当成「字节已解压」。",
+        "block": "阻塞项：需要 `num_groups` 与 layer-wise batch size 对齐，否则解压粒度与拷贝粒度不匹配。",
+        "engine_change": "需改 LMCache 的 serde 插件接口与 accel_kv_compress 实现。",
+        "active": "PR #7720，未合入"
+      },
+      "url": "https://github.com/LMCache/LMCache/pull/7720",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1364",
+      "line": "nvidia",
+      "name": "LMCache：单个 store 的状态查询异常会拖垮全部在途 store",
+      "scenario": [
+        "S3"
+      ],
+      "layers": [
+        "L4"
+      ],
+      "engine": "LMCache PR #7812（相关 #6845，其修复 #6846 去掉了主要 NIXL 触发点）",
+      "gain": "官方 issue 复现：`P2PL2Adapter.pop_completed_store_tasks`（`p2p_l2_adapter.py:1177-1185`）在一个循环里推进所有在途 store，没有逐任务错误处理；`_advance_store_task` 对某个 store 抛错（例如来自 `query_status`）时整次调用抛出——本次已收集的结果全部丢失（包括 `_on_reservation_answered` 记录的成功与失败，因为 `super().pop_completed_store_tasks()` 已经把它们换出），循环里更早完成并已从 `_store_tasks` 删除的 store 结果也丢；失败的 store 在 `_check_write` 到期检查之前每次 poll 都重抛、永不超时、留在 `in_flight_stores` 里，其后的 store 也不再推进；`StoreController._drain_l2_store_completions` 只记日志，于是受影响的 store 请求永远不结束。Mooncake 遇到未知 engine 状态时仍会抛 `RuntimeError`（prefetch 侧已用 `finally` 丢任务处理）。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：命中与写侧完成状态耦合，失败会让已完成的 store 结果被丢弃。",
+        "consist": "一致性：已完成但被丢弃的 store 结果意味着「以为存了其实没记下来」。",
+        "block": "阻塞项：需要逐任务错误隔离与到期的超时检查，否则单个坏 store 会永久占住队列。",
+        "engine_change": "需改 LMCache 的 P2P L2 adapter 的完成轮询逻辑。",
+        "active": "PR #7812，未合入"
+      },
+      "url": "https://github.com/LMCache/LMCache/issues/7812",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1365",
+      "line": "nvidia",
+      "name": "LMCache：RawBlockIndex 抽象与可选的 Rust COW 索引",
+      "scenario": [
+        "S3"
+      ],
+      "layers": [
+        "L3"
+      ],
+      "engine": "LMCache PR #7784（RFC）",
+      "gain": "官方 RFC 描述：`RawBlockCore` 仍把已提交条目放在内联 `dict[str, _Entry]` 里，取 checkpoint 快照要遍历全部 N 个条目，并且在持有 `RawBlockCore._lock` 时调 `cached_positions.tolist()`；索引规模大时该持锁快照在合成 CPU 基准上（100 万条、每条 2 个 int64 位置，Apple M4 Pro）约 800 ms，阻塞同一把锁上的 `lookup`/`load`/slot 分配/`commit`。此外 periodic、manual（`checkpoint_now()`）与 `close()` 三类 checkpoint 没有专门的 checkpoint 互斥锁，重启恢复也是在持 `_lock` 时构造条目并退休旧字典。方案分两部分：① 抽出后端无关的索引抽象 `RawBlockIndex`（`commit`/`lookup`/`lookup_many`/`remove`/`count`/`first_key`/`snapshot_keys`/`snapshot_items`/`replace() -> IndexReleaseHandle`/`snapshot() -> FrozenIndexSnapshot`）、`FrozenIndexSnapshot`（`encode(context: RawBlockCheckpointContext) -> bytes`、`close()`）与 `RawBlockIndexEntry`（frozen dataclass：`offset`/`size`/`meta`），默认仍是 Python 实现；② 可选提供 Rust COW 索引实现 O(1) 的 checkpoint 捕获。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：索引操作延迟会转化为查找延迟，表现为命中率统计之外的 TTFT 抖动。",
+        "consist": "一致性：索引抽象要保留 `replace() -> IndexReleaseHandle` 的释放语义，否则退休旧字典时可能有读者还在用。",
+        "block": "阻塞项：Rust 实现是可选的，需要单独的构建与分发路径。",
+        "engine_change": "需改 LMCache 的 RawBlock 存储层索引抽象（默认行为不变），不改模型执行路径。",
+        "active": "PR #7784，RFC 阶段"
+      },
+      "url": "https://github.com/LMCache/LMCache/issues/7784",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1366",
+      "line": "nvidia",
+      "name": "LMCache：batched_free 不再跨 segment 合并空闲块",
+      "scenario": [
+        "S3"
+      ],
+      "layers": [
+        "L2",
+        "L3"
+      ],
+      "engine": "LMCache PR #7639",
+      "gain": "官方 PR 描述：`AddressManager` 把每个 `FreeBlock` 关在单个 `segment_bytes` 的 host 注册区间内（`__init__`、`_can_merge_with_prev`、`_can_merge_with_succ`、sbrk），但 `TensorMemoryAllocator.batched_free()`（`lmcache/v1/server_common/memory/allocators/tensor_memory_allocator.py:244-247`）按地址排序后预合并相邻对，并不检查 `memory_obj.meta.address` 是否开启了新 segment；跨 segment 的区间被原样塞进 `_explicit_list`，后续分配可能跨过 `segment_bytes` 边界，导致 H2D/D2H 注册失败（例如 `cudaErrorInvalidValue`）。改法：用 `not self.address_manager._starts_segment(memory_obj.meta.address)` 阻止跨段合并，并加回归测试 `tests/v1/test_address_manager.py` 与 `tests/v1/test_tensor_allocator_segment_reuse.py`。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中，是 host 内存分配器的正确性。",
+        "consist": "一致性：无。",
+        "block": "阻塞项：改动调用了 `AddressManager` 的私有方法 `_starts_segment`（该边界检查目前没有公开接口）。",
+        "engine_change": "需改 LMCache 的 tensor 内存分配器回收逻辑，不改模型执行路径。",
+        "active": "PR #7639，未合入"
+      },
+      "url": "https://github.com/LMCache/LMCache/pull/7639",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1367",
+      "line": "nvidia",
+      "name": "LMCache：用 interceptor 导出 grpc.aio 服务端指标，绕开 observability 死锁",
+      "scenario": [
+        "S3"
+      ],
+      "layers": [
+        "L4"
+      ],
+      "engine": "LMCache PR #7787",
+      "gain": "官方 PR 描述：`grpc.aio`（`--grpc-server-mode auto` 在缺 `pygrpc-native` 时的回退）且开启 gRPC metrics（Linux 上 `--transport grpc` 默认开）时，`grpcio-observability` 的全局 `OpenTelemetryPlugin` 会在并发负载下死锁（对应 grpc/grpc#43522）——`grpc-aio-loop` 在 C 回调里持 GIL 并阻塞等 `g_census_data_buffer_mutex`（`AddCensusDataToBuffer`），而 `grpcio-observability` 的 census 导出线程持该 mutex 并等 GIL（`StatsData.__init__`）。死锁之后 `grpc-aio-loop` 不再响应任何 RPC，连上来的 engine 会超时并进入 degraded 模式。改法：新增 `GrpcAioServerMetricsInterceptor`（`grpc.aio.ServerInterceptor`），把 gRFC A66 的服务端指标（`grpc.server.call.started`、`grpc.server.call.duration`、`grpc.server.call.sent_total_compressed_message_size`、`grpc.server.call.rcvd_total_compressed_message_size`）直接记进活动的 OpenTelemetry `MeterProvider`，绕过 census buffer 的互斥锁；`init_otel_metrics`/`init_observability` 新增 `register_grpc_otel_plugin: bool = True`，跳过 `OpenTelemetryPlugin.register_global()` 但保持 gRPC metrics 开启与 View 生效。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中，是服务可用性。",
+        "consist": "一致性：无。",
+        "block": "阻塞项：只影响 `grpc.aio` 回退路径（缺 `pygrpc-native` 时）与 Linux 上开启 gRPC metrics 的组合；其它组合不受影响。",
+        "engine_change": "需改 LMCache 的 gRPC 服务初始化与指标埋点方式。",
+        "active": "PR #7787，未合入"
+      },
+      "url": "https://github.com/LMCache/LMCache/pull/7787",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1368",
+      "line": "nvidia",
+      "name": "TRT-LLM：稀疏 KV cache 卸载的 Python 生命周期与有序接受校验",
+      "scenario": [
+        "S4"
+      ],
+      "layers": [
+        "L4"
+      ],
+      "engine": "TRT-LLM PR #24825（依赖 #24799）",
+      "gain": "官方 PR 描述：新增 KVCM2 runtime 绑定与桩（`SparseCacheConfig.max_input_tokens`、`Batch.wait_for_sparse_registration`、`Batch.prepare_sparse_write_indices`、`Batch.fetch_resolved_pages(..., write_out_indices=...)`、`sparse_resolve_shared_bytes`/`sparse_resolve_shared_limit_bytes`、`merge_verify_selections_cuda` 及其 smem 版本、`merge_and_select_verify_history_cuda` 及其 smem 版本）；`tensorrt_llm/_torch/attention/backends/sparse/{offload.py, offload_kernels.py, dsa/cache_manager.py}` 扩展 `SparseOffloadCacheMixin`，支持多 token 校验与有序接受跟踪、延迟稀疏回写 flush、共享选择组去重、跨层预取、组内错误恢复、用于 batch 行 H2D 传输的有界 pinned host ring；新增原生 CUDA 与 Triton kernel `merge_verify_selections`、`merge_and_select_verify_history`、`remap_verify_slots`、`gather_sparse_write_slots`，带严格的 stride/overlap/aliasing 校验；把 SM103 DSpark 的稀疏校验参数接进 `DSACacheManagerV2`；`sparse_offload_memory.py` 支持 24-bit unit ordinal（16,777,214）、`INT32_MAX` 序列长夹取、多 token 在飞 unit 预算与 uniform chunk 校验。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：稀疏卸载的命中单位是 unit ordinal，不是 token；序数上限与序列长上限要在容量规划时对上。",
+        "consist": "一致性：kernel 层的 stride/overlap/aliasing 校验是防错写的基础，不能省。",
+        "block": "阻塞项：依赖 #24799 的 KVCM2 runtime 接口；需要 SM103 DSpark 的校验参数。",
+        "engine_change": "需改 TRT-LLM 的稀疏注意力后端与 KVCM2 runtime 绑定，不改模型执行路径。",
+        "active": "PR #24825，未合入（依赖 #24799）"
+      },
+      "url": "https://github.com/NVIDIA/TensorRT-LLM/pull/24825",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1369",
+      "line": "nvidia",
+      "name": "TRT-LLM：attention-DP 的 KV 加权二次上下文 chunk 预算",
+      "scenario": [
+        "S4"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "engine": "TRT-LLM PR #24795（opt-in，默认关）",
+      "gain": "官方 PR 描述：attention-DP 配 lockstep 集合通信（如 MoE all-to-all）时，只按新 token 数 `U <= max_num_tokens` 调度，会把深度 KV 续算（`C >> U`，注意力工作量 `O(U * (C + U))`）的 rank 与冷 prompt（`C == 0`）的 rank 配对，造成深 KV rank 上的 barrier 停顿。改法：新增可插拔的 `ContextChunkCostPolicy`/`ContextChunkCostPass` 协议与二次 KV 加权实现 `QuadraticKvCostBudget`（约束 `U * (1 + (C + 0.5 * U) / kv_ref_tokens) <= max_effective_tokens`，`min_first_chunk_tokens=1024`，按比例 `hold()`/`release()` 预留以防 Pass-2 饥饿，以 `ctx_requests_committed` 为键的初始前进地板）；`RuntimeHooks.context_chunk_cost_policy` 默认 `None`，未启用时零行为影响；仅在 `is_disagg` 为真时把策略转给 `KVCacheV2Scheduler`。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中，是调度公平性。",
+        "consist": "一致性：无。",
+        "block": "阻塞项：只对 disaggregated（`is_disagg`）场景生效；预留机制若与 Pass-2 配合不当会引入饥饿。",
+        "engine_change": "需改 TRT-LLM 的 context chunk 调度策略与 RuntimeHooks，不改模型执行路径。",
+        "active": "PR #24795，未合入（opt-in）"
+      },
+      "url": "https://github.com/NVIDIA/TensorRT-LLM/pull/24795",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1370",
+      "line": "nvidia",
+      "name": "TRT-LLM：把 NUMA HostMemBackingOptions 传给热稀疏 host pool 并自动探测",
+      "scenario": [
+        "S4"
+      ],
+      "layers": [
+        "L2"
+      ],
+      "engine": "TRT-LLM PR #24792",
+      "gain": "官方 PR 描述：热稀疏 host pool 此前收到的是空选项而不是 `config.hostMemBacking`，C++ 侧新增 `hostPoolBackingConfig` 自省。显式 NUMA 绑定的容量检查同时覆盖冷 host 配额与稀疏 host 历史预算；per-rank 配额按 host 与节点求和，零本地配额的 rank 也要参加集合通信。严格 `MPOL_BIND` 的自动探测只在显式绑定关闭时运行，不改 `KvCacheConfig`；只有所有 rank 都通过才全 rank 启用严格绑定，否则全 rank 用 `allow_remote_numa_fallback=True`。初始化状态同步现在包含活跃的稀疏历史卸载，某 rank 分配失败可以中止对端。风险：集合通信必须在所有路径的每个 rank 上都跑，任何跳过都会挂死 job。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中，是 host 层的放置与容量。",
+        "consist": "一致性：NUMA 绑定不一致会导致部分 rank 分配失败并中止整条集合通信链。",
+        "block": "阻塞项：集合通信必须每个 rank 都参与，缺一个就挂死；自动探测失败时只能退到 fallback 模式。",
+        "engine_change": "需改 TRT-LLM 的 host pool 配置传递与 NUMA 探测逻辑，不改模型执行路径。",
+        "active": "PR #24792，未合入"
+      },
+      "url": "https://github.com/NVIDIA/TensorRT-LLM/pull/24792",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1371",
+      "line": "nvidia",
+      "name": "TRT-LLM：cache transmission 校验 allgatherv 的 counts 与 displacements",
+      "scenario": [
+        "S2"
+      ],
+      "layers": [
+        "L4"
+      ],
+      "engine": "TRT-LLM PR #24537（对应 nvbugs/7116569）",
+      "gain": "官方 PR 描述：校验在输出分配与 `allgatherv` 之前执行，超长的本地长度被编码为 `-1`，且在共享 size allgather 之前完成，因此各 rank 会得出同一决策；需要确认每个调用方都把 `-1` 映射成错误而不是当成 count。`computeCheckedGathervLayout` 只对正的 count 检查 displacement 溢出，保留末端超过 `INT32_MAX` 的合法 layout；需要确认没有调用方把总量当 `int` 用。`PgHelper::allgatherv` 在 `_allgather_base` 之后保留 rank 本地的输出长度检查（让对端完成集合通信，本地不匹配仍在通信之后抛错）。UCX 构造器现在在重抛之前先停掉已创建 worker 的 progress 线程，避免初始化失败时线程泄漏。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中，是跨 rank 传输的长度校验。",
+        "consist": "一致性：`-1` 的编码必须被所有调用方当成错误，否则长度错误的 rank 会写出越界数据。",
+        "block": "阻塞项：末端超过 `INT32_MAX` 的合法 layout 被保留，需要逐个确认调用方没有把总量当 `int` 用。",
+        "engine_change": "需改 TRT-LLM 的 cache transmission 校验与 UCX 构造器的错误路径。",
+        "active": "PR #24537，未合入"
+      },
+      "url": "https://github.com/NVIDIA/TensorRT-LLM/pull/24537",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1372",
+      "line": "nvidia",
+      "name": "3FS：EC buffer 大小在编码前校验，不再让旧数据先被删掉",
+      "scenario": [
+        "S3"
+      ],
+      "layers": [
+        "L3"
+      ],
+      "engine": "3FS PR #568",
+      "gain": "官方 PR 描述：buffer 能装下 payload 但可能装不下补齐数据与 parity 片段；CR→EC 覆写时 `writeEC` 原先到 `ecEncode` 才发现，此时旧数据与元数据已删、GC 记录已建，调用方只拿到一个 buffer 错误并且失去了旧值。改法：先用 `tailParityBufs` 准备 parity 切片，再做首次元数据更新；非法 buffer 报 `StorageClientCode::kInvalidArg`（事务视为永久失败），编码阶段复用这些切片。测试扩展 `KvCacheClientTest.OverwriteCRWithEC`：65,537 字节 payload 配少 1 字节的 buffer 应被拒、无 GC 记录残留、能读回原字节，再用精确容量重试成功；另用独立 C++ 检查跑过 5 种 EC layout 共 120 个用例（ASan+UBSan）。本地无 RDMA 设备与 FoundationDB，未跑集群测试。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中，是写入路径的事务原子性。",
+        "consist": "一致性：旧数据与 GC 记录的删除时机决定了失败后能否回滚。",
+        "block": "阻塞项：需要 buffer 尺寸校验前置到元数据更新之前；集群侧（RDMA + FoundationDB）验证本地未做。",
+        "engine_change": "需改 3FS 存储客户端的 EC 写路径校验顺序，不改上层 KV 语义。",
+        "active": "PR #568，未合入"
+      },
+      "url": "https://github.com/deepseek-ai/3FS/pull/568",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1373",
+      "line": "nvidia",
+      "name": "3FS：GC worker 不再把本轮删除后仍存活的淘汰候选记成已淘汰",
+      "scenario": [
+        "S3"
+      ],
+      "layers": [
+        "L3"
+      ],
+      "engine": "3FS issue #563（修复与回归测试在 #564）",
+      "gain": "官方 issue 复现：`evictByRules` 在候选选择阶段就记录 eviction，那时还不知道 size limit 与条件删除的结果。实测（本地 Linux 测试台，每行三个候选）：单 blob 预算 → 确认删除 1、GC_DELETE 1、BlobChangeLog eviction 3；一个 stale version → 2/2/3；两个 stale version 加一个缺失 blob → 0/0/3；全部删除成功 → 3/3/3。把这些记录当失效会丢弃一个活的 KV 前缀及其全部后代。期望：每个成功删除的 blob 记一次 eviction，同时保留既有的 addition 记录；`GC_DELETE` trace 已经单独报告成功删除。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中率，但错误的淘汰记录会让上层以为某个 KV 前缀已失效而丢弃它。",
+        "consist": "一致性：BlobChangeLog 里的失效记录若早于实际删除，就会误杀仍存活的数据及其后代。",
+        "block": "阻塞项：需要把 eviction 记录时机改到「确认删除之后」，并保证与 `GC_DELETE` trace 不重复计数。",
+        "engine_change": "需改 3FS GC worker 的记录时机，不改上层 KV 语义。",
+        "active": "issue #563，修复在 #564，未合入"
+      },
+      "url": "https://github.com/deepseek-ai/3FS/issues/563",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1374",
+      "line": "nvidia",
+      "name": "Dynamo：新会话准入闸门（RampMeter），防止突发把 KV 池打穿",
+      "scenario": [
+        "S3"
+      ],
+      "layers": [
+        "L4",
+        "L5"
+      ],
+      "engine": "Dynamo PR #21537（feature，opt-in，默认关；灵感来自 arXiv:2612.38927）",
+      "gain": "官方 PR 描述（引用论文《Understanding and Preventing KV Capacity Driven Metastability in Agentic LLM Serving》）：agentic 服务多轮对话，session 反复重发增长的上下文并依赖保留的前缀 KV。论文指出的失效模式是临时到达的突发填满 KV 存储并淘汰空闲 session 的前缀，被淘汰的调用返回后重算 KV（单次 GPU 时间涨数倍）、session 更长、额外压力再淘汰更多前缀，形成正反馈；崩溃在突发结束后仍持续（亚稳态），论文的生产 trace 重放里前缀命中率从约 90% 掉到接近零并保持。当前 KV 占用给不出早期预警，因为池在健康时也接近满；能预测崩溃的是开放 session 的期望 KV 需求。RampMeter 只对**新 session 的首次调用**做闸门，现有 session 永不延迟。",
+      "evidence": "C",
+      "pitfalls": {
+        "hit": "命中判定：闸门直接决定新 session 能否立刻开始，闸门过紧会把延迟转嫁给正常流量。",
+        "consist": "一致性：无（这是准入控制，不是数据一致）。",
+        "block": "阻塞项：论文自报的效果未在 Dynamo 上独立复现；默认关闭，opt-in 打开前需用自己的 trace 验证。",
+        "engine_change": "需改 Dynamo 的路由/准入层，不改模型执行路径。",
+        "active": "PR #21537，未合入（opt-in，收益数字为论文自报）"
+      },
+      "url": "https://github.com/ai-dynamo/dynamo/issues/21537",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1375",
+      "line": "nvidia",
+      "name": "Dynamo：P/D 分离时把引擎的多模态上限传给 prefill 计算 grid",
+      "scenario": [
+        "S5"
+      ],
+      "layers": [
+        "L4"
+      ],
+      "engine": "Dynamo PR #21443",
+      "gain": "官方 PR 复现：给引擎加 `--mm-processor-kwargs`（例如 `'{\"max_pixels\": 1000000}'`）后，第一张超限图片不再让 vLLM decode 引擎崩溃。根因是没有 encode worker 时，prefill 计算 decode 用来放置 image token 的 grid，取值来自模型 processor 的默认值与请求里的 `mm_processor_kwargs`，没有取引擎的 flag，而 vLLM 实际会用引擎 flag 缩放图片。1920×1080 的图片、`max_pixels` 为 1,000,000 时，prefill 产出 1,222 个 token 而 decode 被告知 2,691，NIXL connector 的 `assert num_decode_blocks <= len(prefill_group)` 失败。改法：`build_prefill_handoff` 传入引擎的多模态配置；新增 `_with_resize_kwargs` 合并引擎与请求的设置（`min_pixels`/`max_pixels`、`size`、`images_kwargs`、`do_resize`）。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中，是 prefill/decode 之间的多模态 token 数一致性。",
+        "consist": "一致性：两侧对同一张图片算出不同的 token 数，KV block 数不匹配，connector 断言失败或数据错位。",
+        "block": "阻塞项：合并引擎与请求的参数时要定优先级，否则请求级设置会覆盖引擎的安全上限。",
+        "engine_change": "需改 Dynamo 的 prefill handoff 构造，不改模型执行路径。",
+        "active": "PR #21443，未合入"
+      },
+      "url": "https://github.com/ai-dynamo/dynamo/pull/21443",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1376",
+      "line": "nvidia",
+      "name": "Dynamo：被取消的 decode 请求排空要有界",
+      "scenario": [
+        "S2"
+      ],
+      "layers": [
+        "L4"
+      ],
+      "engine": "Dynamo PR #18768（#15517 已给 SGLang sidecar 加了有界排空）",
+      "gain": "官方 PR 描述：P/D 分离中跑原生 vLLM 或 TensorRT-LLM sidecar 的 decode worker 不会立即停止被取消的请求——它先等引擎响应头再等首 token，好让 prefill worker 的 KV 传输先落地，而这个等待没有期限；引擎活着但不答时，被取消请求的清理永远不结束，也没有人给引擎发 abort（共享后端层对首 token 前结束的 decode 请求不发 abort）。修法：被取消的 decode 仍然等响应头与首 token，但等待有界。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中，是取消路径的资源回收。",
+        "consist": "一致性：无。",
+        "block": "阻塞项：等待上限要与 prefill 侧 KV 传输的典型耗时匹配，否则会提前放弃合法传输。",
+        "engine_change": "需改 Dynamo 的 decode sidecar 取消处理，不改模型执行路径。",
+        "active": "PR #18768，未合入"
+      },
+      "url": "https://github.com/ai-dynamo/dynamo/pull/18768",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1377",
+      "line": "nvidia",
+      "name": "Dynamo：P↔D 反转迟滞与 prefill 冷波否决（两个 opt-in 闸门）",
+      "scenario": [
+        "S2"
+      ],
+      "layers": [
+        "L4"
+      ],
+      "engine": "Dynamo PR #21549（默认关）",
+      "gain": "官方 PR 描述：① P/D 基于负载的自动扩缩在突发或混合缓存负载下会出现双向 ping-pong 振荡（`P+1/D-1` 紧跟 `P-1/D+1`），浪费 GPU 时间在 pod 与 KV 传输抖动上；对称的 `load_scale_cooldown_seconds` 只能压振荡，代价是也挡住真实流量突增时的同向紧急扩容。② 前缀缓存命中率骤降（冷 prompt 波）时，prefill worker 在突发之间看起来排队轻，把副本让给 decode，而此时每请求的有效 prefill 计算量正在飙升。改法：`PlannerConfig` 新增 `load_scale_reversal_cooldown_seconds`（float，默认 0.0，须有限且 ≥0）与 `prefill_scale_down_min_kv_hit_rate`（Optional[float]，默认 None，须在 (0.0, 1.0] 内），两者都注册进 `PLANNER_RETUNE_SWEEP_OPTIONAL_FIELDS`。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：冷波否决直接用前缀命中率做判据，命中率统计口径必须可靠。",
+        "consist": "一致性：无。",
+        "block": "阻塞项：两个门都默认关，打开后需要重新调 `load_scale_cooldown_seconds`。",
+        "engine_change": "需改 Dynamo 的 planner 配置与扩缩判定，不改模型执行路径。",
+        "active": "PR #21549，未合入（opt-in）"
+      },
+      "url": "https://github.com/ai-dynamo/dynamo/pull/21549",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1378",
+      "line": "nvidia",
+      "name": "Dynamo：独立 indexer 可选通用图像哈希",
+      "scenario": [
+        "S5",
+        "S3"
+      ],
+      "layers": [
+        "L5"
+      ],
+      "engine": "Dynamo PR #21500",
+      "gain": "官方 PR 描述：调用方自带 placeholder range 时可以用 `Request::into_blocks` 算通用块哈希，但独立 indexer 忽略未标记的 image ID，按哈希查会 miss 图片。改法：indexer 在注册时或通过 `--universal-image-token-id` 接受 image placeholder ID，但拒绝与 `engine_owned_mm_identity` 或 `mm_request_cache_scope` 组合，默认行为不变；事件读取器为 opt-in 源保留 vLLM 的 offsets，块内每个 image key 必须配一个纯 64 位小写十六进制 identity 与一个 offset，normalizer 走与 `Request::into_blocks` 相同的编码器（从 `max(0, offset)` 起、行用 `slot - offset`、到下一个 pair、不同 token 或块边界停）；offset 必须严格递增、run 非空、行必须放得进 `u32`，非法的 run 或 lookahead 会折叠块哈希、停止前缀匹配并限速告警。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：图像身份不参与哈希时，图片前缀永远命中不了，表现为多模态会话的前缀缓存完全失效。",
+        "consist": "一致性：identity 必须是纯 64 位小写十六进制，否则不同源对同一图片会算出不同哈希。",
+        "block": "阻塞项：与 `engine_owned_mm_identity`、`mm_request_cache_scope` 互斥；offset 必须严格递增且行放得进 `u32`。",
+        "engine_change": "需改 Dynamo 的 indexer 注册与事件归一化，不改模型执行路径。",
+        "active": "PR #21500，未合入"
+      },
+      "url": "https://github.com/ai-dynamo/dynamo/pull/21500",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1379",
+      "line": "nvidia",
+      "name": "Dynamo：Elastic EP 缩容后刷新 DP range",
+      "scenario": [
+        "S2"
+      ],
+      "layers": [
+        "L4"
+      ],
+      "engine": "Dynamo PR #21509",
+      "gain": "官方 PR 复现：vLLM Elastic EP 缩容后，worker 仍在广播启动时的 DP range——从 DP=4 缩到 DP=2 之后，router 仍把请求发给 rank 2 与 rank 3，worker 自己的检查接受、vLLM 随后拒绝；开启硬 session affinity 时，钉在 rank 3 的 session 后续每一轮都失败；扩容之后 router 又选不到新 rank。根因是 worker 只在启动时读一次 DP range，而且 discovery 拒绝除 taint 之外对已注册 model card 的任何改动。改法：扩缩成功后 worker 从引擎读新的 range、更新自己的 rank 检查，为新增 rank 启动 KV event publisher、关闭被移除 rank 的、重启 forward-pass-metrics relay。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中，但 KV event publisher 的增删会直接影响索引的完整性与命中率。",
+        "consist": "一致性：缩容后旧 publisher 仍在发事件，索引里会留下已不存在的 rank 的条目。",
+        "block": "阻塞项：discovery 原本拒绝改动已注册的 model card，需要配套放开。",
+        "engine_change": "需改 Dynamo 的 Elastic EP worker 与 discovery，不改模型执行路径。",
+        "active": "PR #21509，未合入"
+      },
+      "url": "https://github.com/ai-dynamo/dynamo/pull/21509",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1380",
+      "line": "nvidia",
+      "name": "Hyperflare：prefill 后端全量故障转移并轮转等负载平局",
+      "scenario": [
+        "S2"
+      ],
+      "layers": [
+        "L4"
+      ],
+      "engine": "hyperflare PR #1543（`helios/src/server/prefill_client.rs`）",
+      "gain": "官方 PR 描述：`PrefillPool::select_backend` 按静态配置序号（0、1、2…）严格打破 `in_flight` 平局，`send_handoff` 在可重试 gRPC 失败（`Unavailable`/`DeadlineExceeded`/`ResourceExhausted`/`Aborted`）之后最多只重试一个 backend。三个以上 `--prefill-server` 且前两个不可用时，每次 handoff 试 0、重试 1 就失败，从来不会接触健康的 2；负载相等时请求会被钉在序号最小的 backend 上。改法：加两个独立的原子 round-robin 游标（`next_backend` 用于主尝试、`next_retry_backend` 用于重试），`select_backend` 从当前游标起无堆分配地扫描未试过的 backend，取第一个 `in_flight` 最小的候选，并用 `fetch_update` 把游标推进到 `(chosen + 1) % n`；`send_handoff` 改为接收 `FnMut() -> Result<PrefillHandoffRequest>`，对可重试状态跨所有未试 backend 故障转移，非可重试状态、请求重建错误或全部试完即停，每次 handoff 只记一次 `metrics.handoff_rpc`。新增六个单测。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中，是 prefill 侧的可用性与负载分布。",
+        "consist": "一致性：无。",
+        "block": "阻塞项：故障转移会把同一个请求送到不同 prefill，两端的 KV 状态必须由后续 KV 传输对齐。",
+        "engine_change": "需改 helios 的 prefill 客户端池选择与重试逻辑，不改模型执行路径。",
+        "active": "PR #1543，未合入"
+      },
+      "url": "https://github.com/NVIDIA/hyperflare-inference/pull/1543",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1381",
+      "line": "nvidia",
+      "name": "Hyperflare：启动期 resident Engram 表被换出到 swap",
+      "scenario": [
+        "S1"
+      ],
+      "layers": [
+        "L2"
+      ],
+      "engine": "hyperflare issue #1550（Flare v0.8.0，双 NUMA SM120 TP4 主机，约 512 GiB 内存）",
+      "gain": "官方 issue 现场观测：Flare v0.8.0 启动完成时系统内存约有 120 GiB 可用，首批请求仍然从 swap 缺页；后续测试中四个私有只读匿名映射（与报告的 RAM resident Engram 表尺寸吻合）占了进程 VmSwap 的 98%。环境：Linux 6.8、两个 NUMA 节点、四张 SM120 GPU TP4、默认 memory policy、两节点允许、automatic NUMA balancing 开启、vm.swappiness=60、vm.zone_reclaim_mode=0；DeepSeek-V4.1-Flash-1214、GB202 TP4 core、Flare v0.8.0、`--embedding-table-storage ram --prefix-cache-memory 192G --kv-cache-limit memory --max-concurrency 64 --scheduler-policy balanced --mtp-draft-tokens 7 --mtp-adaptive-verification`；Flare 报告 188.8 GiB RAM embedding tables、168 GiB host checkpoint slabs、24 GiB CPU input cache limit，无 cgroup memory.high/memory.max，无 OOM。",
+      "evidence": "D",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中，是 host 内存驻留。",
+        "consist": "一致性：无。",
+        "block": "阻塞项：需要确认是启动期内存压力导致的换出，还是 numa balancing 策略把表挪到了另一个节点；社区报告，未复现。",
+        "engine_change": "需在 hyperflare/Flare 侧确认 embedding table 与 checkpoint slab 的驻留策略，不改模型执行路径。",
+        "active": "issue #1550，2026-12-28 更新，社区报告未复现"
+      },
+      "url": "https://github.com/NVIDIA/hyperflare-inference/issues/1550",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1382",
+      "line": "nvidia",
+      "name": "SGLang HiCache：write-back 模式下从 device-only anchor 之下继续查 L3",
+      "scenario": [
+        "S3"
+      ],
+      "layers": [
+        "L3"
+      ],
+      "engine": "sgl-project/sglang PR #46935",
+      "gain": "官方 PR 实测（PD + decode KV offload + `write_back` prefill、window 512、page 128）：`Scheduler._prefetch_kvcache` 只从有备份的 anchor 或 root（加 buffer mode）查 L3，并假设无备份的 anchor 就是存储未命中——这对 write-through 成立（host 副本从 root 起连续），但 write-back 下前缀留在 device 上没有 host 副本，而另一个写者（例如做 KV offload 的 PD decode）已经存了续写部分，prefill 从不查它而重算。端到端效果：第二轮 prefill 对 decode 写入的 256 个 token 的复用，**改前是 0，改后是 256**。改法：在 write-back 下把查找开在 device-only anchor 以下的 host-only 后缀（`(buffer_mode or tree_cache.is_write_back) and tree_cache.get_last_hash_value(last_host_node) is not None`）。代价是 write-back 请求最深匹配是 device-only 且其余部分达到 prefetch 阈值时会多一次存在性查询；write-through 与 buffer mode 行为不变。`test_unified_radix_cache_storage.py` 227 个测试通过。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：命中确实存在于 L3，但查找范围被截断，表现为该段前缀被重算。",
+        "consist": "一致性：查到 device-only anchor 之下时要确认拿到的是 host 副本而不是 device 侧的引用。",
+        "block": "阻塞项：write-back 请求会多一次存在性查询；前提是树在 write-back 下仍保留 device-only anchor 以下的 host-only 后缀。",
+        "engine_change": "需改 SGLang 调度器的 `_prefetch_kvcache` 查找范围，不改模型执行路径。",
+        "active": "PR #46935，未合入"
+      },
+      "url": "https://github.com/sgl-project/sglang/pull/46935",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1383",
+      "line": "nvidia",
+      "name": "SGLang HiCache：拒绝不完整的 NIXL cache file",
+      "scenario": [
+        "S3"
+      ],
+      "layers": [
+        "L4"
+      ],
+      "engine": "sgl-project/sglang PR #55296",
+      "gain": "官方 PR 实测：失败或中断的 NIXL FILE 写会留下空或截断的 cache file；文件存在也可能短于请求的 buffer，而短读上的「成功」传输状态会留下部分恢复的 KV page 或 sidecar。改法：空的 FILE 对象当作未命中；任何读开始之前把实际 FILE 大小与请求的传输跨度比对（包括绕过 lookup 的混合读）；v1 读在第一个短文件之前恢复完整的逻辑 page 前缀，零拷贝 MHA page 只有在 K 与 V 都放得下时才算；部分传输报告实际的 page 与字节数；hybrid v2 路径仍在起批前检查每个组件。实测：`54c7614486` 上原始的短文件回归能复现部分恢复或空文件命中；上一版 head `cda8f81e63` 的四个 v1 用例会丢掉完整的第一个 page；本修订后 12 个 NIXL 与 metrics 定向测试在 CPU 上全部通过；只有第二个 MHA page 的 V 文件短时，v1 返回 `[True, False, False]`。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：短文件被当成命中，表现为「命中了但 KV 不完整」。",
+        "consist": "一致性：部分恢复的 KV page 会被当作完整前缀使用，输出质量下降而不报错。",
+        "block": "阻塞项：需要在读之前拿到文件真实大小，零拷贝路径下 MHA page 要 K 与 V 同时校验。",
+        "engine_change": "需改 SGLang HiCache 的 NIXL FILE 读路径校验，不改模型执行路径。",
+        "active": "PR #55296，未合入"
+      },
+      "url": "https://github.com/sgl-project/sglang/pull/55296",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1384",
+      "line": "nvidia",
+      "name": "SGLang 分离部署：把 prompt 拷贝推迟到 decode 侧 KV offload 就绪",
+      "scenario": [
+        "S2"
+      ],
+      "layers": [
+        "L4"
+      ],
+      "engine": "sgl-project/sglang PR #53771",
+      "gain": "官方 PR 实测（两台 H100、Qwen2.5-7B-Instruct）：每次不完整 stride 检查的峰值 Python 分配从 **1,048,752 B 降到 96 B**（131,072 token 的 prompt）；检查耗时的 p50 从 **20.40 µs 降到 10.83 µs（−46.9%）**，端到端响应 p50 从 1.978 s 到 1.965 s；五对 H100 请求的输出 token ID 全部相同，文件存储每版本确认 960 个 decode KV token。定向 CPU 测试 7/7 通过。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中，是分离部署时的拷贝时机。",
+        "consist": "一致性：拷贝推迟后必须保证 prompt 拷贝仍在 KV offload 就绪之前完成，否则 decode 侧拿到的是不完整的 prompt。",
+        "block": "阻塞项：推迟点依赖 decode 侧的 offload-ready 信号，该信号本身不能提前。",
+        "engine_change": "需改 SGLang 分离部署的 prompt 拷贝时机，不改模型执行路径。",
+        "active": "PR #53771，未合入"
+      },
+      "url": "https://github.com/sgl-project/sglang/pull/53771",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1385",
+      "line": "nvidia",
+      "name": "SGLang：零 Mamba share 时定长 HiCache 初始化不再在 PP rank 间死等",
+      "scenario": [
+        "S4"
+      ],
+      "layers": [
+        "L2"
+      ],
+      "engine": "sgl-project/sglang PR #62343（`python/sglang/srt/mem_cache/pool_host/mamba.py`、`memory_pool.py`，main @814d04f2be）",
+      "gain": "官方 PR 描述：设了 `--hicache-size` 的混合模型，如果一个 PP stage 有 Mamba 层而另一个没有，启动会卡在 host pool 初始化——第一个 stage 在等容量归约，空 stage 已经按比例返回了容量。`_split_hicache_size` 给没有 Mamba state 的 stage 分配 0 字节，而 `MambaPoolHost` 把这个局部 0 当成「比例模式」；固定全局预算时所有 rank 需要进同一个 MIN 归约，而每槽不存字节的 stage 本就不该设上限。空的层列表仍可能带有 per-slot state（例如 host pool 计入 N-gram history，但 `MambaPool.get_kv_size_bytes()` 在默认预算切分里漏了它），这种 stage 会拿到 0 字节而每个 checkpoint 都占空间，需要有限容量并参与同一归约。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中，是启动期的容量归约。",
+        "consist": "一致性：各 stage 的容量必须在同一次 MIN 归约里确定，否则不同 stage 的 host pool 大小不一致。",
+        "block": "阻塞项：只有混合 PP 切分（Mamba 层与无 Mamba 层混在同一模型的不同 stage）才触发；纯 Mamba 或纯 attention 模型不受影响。",
+        "engine_change": "需改 SGLang 的 HiCache 容量切分与 Mamba host pool 的归约逻辑，不改模型执行路径。",
+        "active": "PR #62343，未合入"
+      },
+      "url": "https://github.com/sgl-project/sglang/issues/62343",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1386",
+      "line": "nvidia",
+      "name": "SGLang：把复制式 Q 权重计入 KV cache 尺寸计算之前完成",
+      "scenario": [
+        "S1"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "engine": "sgl-project/sglang PR #60982（修 #60952）",
+      "gain": "官方 PR 描述：复制的 Q 投影权重在 attention backend 初始化时被 gather，而那时 KV cache 预算已经测量完毕——这些常驻权重随后吃掉了预留的运行时 headroom，池接近物理 HBM 耗尽，并反复出现可恢复的 allocator OOM 警告、prefill 性能严重退化。改法：把准备工作移到 KV cache 尺寸计算之前、保证幂等、对直接初始化后端的路径仍然可用。KV 预算报错现在会把 NPU 运行时 gather 预留算进最小可用内存比例，并建议降低 token 容量、缩小 DCP size 或关掉复制 Q 投影。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中，是显存预算核算。",
+        "consist": "一致性：无。",
+        "block": "阻塞项：改动顺序涉及 backend 初始化与 KV 规格计算，要保证幂等以免重复 gather。",
+        "engine_change": "需改 SGLang 的模型加载与 KV 规格计算顺序，不改模型执行路径。",
+        "active": "PR #60982，未合入"
+      },
+      "url": "https://github.com/sgl-project/sglang/pull/60982",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1387",
+      "line": "nvidia",
+      "name": "SGLang 分离部署：静态滑窗池要注册嵌套 DSA 的 index keys 与 scales",
+      "scenario": [
+        "S4"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "engine": "sgl-project/sglang PR #61481（相关 #61480 处理注册后的条目配对）",
+      "gain": "官方 PR 复现：静态滑窗池挂 DSA full sub-pool 时只注册了窗口 KV，漏掉了 full sub-pool 拥有的 index keys 与 scales——四个 full DSA 层加六个窗口层即可复现，注册 index 条目数为 **0**；不需要奇数层数，也不需要 draft model。改法：把 full DSA 的 index、可选压缩尾巴与 request rows 与窗口组件一起注册；保留 draft 独立的 MLA window；每个 full-attention 组件里 target 条目排在 draft 条目之前；从底层 DSA view 读 index 几何与压缩元数据。跑了 12 个 CPU 测试文件（分离部署与 KV 传输）共 206 个测试通过，与 #61480 同时应用为 208 个通过，两种应用顺序产出相同的源文件。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：index 条目没注册，稀疏注意力的命中判定失效，表现为注意力质量下降而非报错。",
+        "consist": "一致性：注册顺序（target 条目在 draft 之前）必须与运行时消费顺序一致。",
+        "block": "阻塞项：依赖 #61480 的条目配对逻辑；两者需一起合入。",
+        "engine_change": "需改 SGLang 静态滑窗池的 KV 注册路径，不改模型执行路径。",
+        "active": "PR #61481，未合入"
+      },
+      "url": "https://github.com/sgl-project/sglang/pull/61481",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1388",
+      "line": "nvidia",
+      "name": "SGLang sgl-router：跟随重启后的 KV event publisher（改用 omq-tokio）",
+      "scenario": [
+        "S3"
+      ],
+      "layers": [
+        "L5"
+      ],
+      "engine": "sgl-project/sglang PR #62567",
+      "gain": "官方 PR 描述：两个问题——router 取 KV event 偏晚（`zeromq` 0.6 把重连延迟翻倍到 30 s，20 s 停机之后第一个事件在 publisher 恢复后 2–20 s 才到，此前 cache-aware 路由漏掉引擎存的块）；`kv-indexer-bridge` 察觉不到 publisher 关闭连接或被杀（只有 TCP reset 才结束会话），Mooncake events 下若新 publisher 的首批恰好续上序号则不触发 reset，旧块会留在 indexer 里。改法：迁移到 `omq-tokio` 0.46（Rust 实现的 ZeroMQ，说同样的 ZMTP 3.x，publisher 不变）；新增 `EventSocket`（每连接一个 SUB socket，每 100 ms 拨号一次，返回该连接送到的全部内容后失败，由调用方重连——OMQ 只保证单连接内顺序，自拨号会把旧 publisher 的未读批次与新 publisher 的混在一起）；router 丢掉 publisher 时记一条告警并走既有 `connect_with_backoff`，去掉 `RECV_ERROR_CEILING`，`last_seq` 跨连接保留；bridge 的会话改为以连接关闭结束。披露：OMQ 的作者本人提交了该 PR；作者指出 `zeromq` 0.7（`sglang-server` 用的版本）也修了 #44305 的自旋，但仍保留最高 30 s 的退避。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：router 拿不到 KV event 就选不出已经缓存过的实例，表现为外部命中率下降但引擎侧缓存其实是满的。",
+        "consist": "一致性：旧 publisher 未读批次与新 publisher 的批次混在一起时，序号不再能可靠标识来源。",
+        "block": "阻塞项：OMQ 只保证单连接内顺序，自拨号会混合两个 publisher 的批次，需要靠 `last_seq` 跨连接保留来缓解。",
+        "engine_change": "需改 SGLang 的 sgl-router 与 kv-indexer-bridge 的事件通道实现，不改模型执行路径。",
+        "active": "PR #62567，未合入"
+      },
+      "url": "https://github.com/sgl-project/sglang/pull/62567",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1389",
+      "line": "nvidia",
+      "name": "SGLang：CPU decode 只读滑窗内的 KV 行",
+      "scenario": [
+        "S1"
+      ],
+      "layers": [
+        "L2"
+      ],
+      "engine": "sgl-project/sglang PR #56743（base `34cf0c42` → head `1f3b1f22`）",
+      "gain": "官方 PR 实测（Gemma 3 1B IT、BF16、Linux arm64、8 CPU 线程、B=1、PyTorch 2.14.0、`torch_native`、`--disable-hybrid-swa-memory`）：Torch Native 的 CPU decode 原本 gather 整个 KV 历史再 mask 掉窗外行。改法是每 batch 判断一次 CPU decode 能否切 KV pool；每条序列的长度读一次，只 gather 最后 `window_left + 1` 行（更短则整条），单个 query 能看到所有 gather 到的行所以不再需要 mask；混合池、encoder offsets 与 cross-attention 保持不变。精度：与全历史 masked SDPA 对比（使用不连续的 KV slots），32 次检查覆盖两种 pool 模式，FP32 最大绝对误差 1.86e-8、BF16 为零；完整模型的 logits 除了第 513 个 token 处最大绝对差 0.5 之外完全一致。性能：KV 长度 511 token 时每 SWA 层 eager decode 1,111 → 1,086 µs、整轮 decode 130.94 → 127.38 ms（−2.72%）；512 token 时 1,122 → 1,104 µs、127.74 → 128.48 ms（+0.58%）；513 token 时 1,111 → 1,094 µs、127.88 → 127.35 ms（−0.41%）；1024 token 时 2,146 → 1,106 µs、160.88 → 132.99 ms（**−17.33%**）。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中，是 CPU decode 的读取范围。",
+        "consist": "一致性：gather 的行必须完整覆盖 query 能看到的窗口，边界少一行就会改变输出。",
+        "block": "阻塞项：只在能切 KV pool 的 CPU decode 上生效；混合池、encoder offsets 与 cross-attention 走原路径。",
+        "engine_change": "需改 SGLang 的 Torch Native CPU decode 路径，不改模型执行路径。",
+        "active": "PR #56743，未合入"
+      },
+      "url": "https://github.com/sgl-project/sglang/pull/56743",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1390",
+      "line": "nvidia",
+      "name": "SGLang：unified memory 下恢复优先级抢占",
+      "scenario": [
+        "S1"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "engine": "sgl-project/sglang PR #50350（核心设计来自 @ch-wan 的 draft #55991，保留其作者署名）",
+      "gain": "官方 PR 描述：`--enable-unified-memory` 下调度器把优先级抢占关掉了；`PrefillAdder.preempt_to_schedule` 按 `rem_total_tokens` 选牺牲者，而统一预算没有剩余 token 数（`ChainPrefillBudget._available_and_evictable` 会抛异常），负载下高优先级请求只能等在跑的请求结束。改法：统一 admission plan（`managers/schedule_policy.py`），`add_one_req` 与抢占都跑 `PrefillAdder._plan_admission`；统一预算下抢占在请求准备之后进行，把回收内容记到领先牺牲者账上（`ChainPrefillBudget.released_by`：预留的 decode headroom 与 window 增长、state slot（除 COW 源）、request rows；不含 KV rows），并释放刚好够用的或一个都不放；`add_one_req` 提交已批准的 plan 而不是新 plan；拒绝时不释放任何人（prefill 请求上限、等待中的 chunked prefill、等待队列满、prefill delayer、host 命中但重算回退不确定）；内存不足也触发抢占（unified）；牺牲者排除 beam group、streaming-session turn 与已有输出的 `input_embeds` 请求；无法恢复的牺牲者被 abort 而不是重排队。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中，是调度与内存回收。",
+        "consist": "一致性：被抢占的请求若已释放 KV，恢复时要重新分配而不是复用旧 block。",
+        "block": "阻塞项：统一预算下没有「剩余 token 数」这个量，牺牲者选择必须改用 admission plan 的账目。",
+        "engine_change": "需改 SGLang 的调度策略与 admission plan 实现，不改模型执行路径。",
+        "active": "PR #50350，未合入"
+      },
+      "url": "https://github.com/sgl-project/sglang/pull/50350",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1391",
+      "line": "nvidia",
+      "name": "SGLang AMD：PD 分离下为 GLM-5.x DCP 释放 decode 侧的显存",
+      "scenario": [
+        "S2"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "engine": "sgl-project/sglang PR #58655（依赖 #58640；8×MI355X、GLM-5.2-MXFP4 1P1D、MTP 3、fp8 KV）",
+      "gain": "官方 PR 描述：AgentX 1P1D 的 c96 场景下 decode 的 GPU KV 是瓶颈——96 个约 140K token 的 session 放不下，被淘汰到 host L2 再回载。有两处可省：① 重复的 graph buffer——每个 DSA backend（target verify、每个 draft step、draft extend）与每个捕获 batch size 各留一份宽 page table 与堆叠 draft probs，它们轮流重放且先重写所读内容，所以每设备一份 buffer 就够（GLM-5.2 TP4 DCP4 约 7 GB/rank）；② 复制的 index-K——GLM-5.x 的 DCP decode 在每个 rank 保留整份 DSA index-K，按 DCP rank 分 token 切分（像 Kimi-K3.1）可多拿 16.9% 的 KV pool token。分片只在布局支持时自动启用（AMD、DCP > 1、纯 PD decode、gfx950 + preshuffled index-K、`triton` decode、index kpool 为 1、无 top-k broadcast、fused top-k 开启、无混合 chunking），共享 graph buffer 在 NVIDIA 跑出 DSA + MTP graph 之前只对 ROCm 开放。精度验证：decode graph cap 为 128 时 strict needle 3/3、PD 压测 95/95 无错；cap 为 8 时 3/3、95/95、16 并发长答案 80/80。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：释放的是显存配额，直接决定能装多少 KV 与能挂多少 session。",
+        "consist": "一致性：index-K 分片后每个 rank 只持有一部分 head 的索引，注意力 kernel 的布局假设必须同步。",
+        "block": "阻塞项：依赖 #58640 解除「DSA DCP does not support PD disaggregation」；分片有一长串前置条件（gfx950、preshuffled index-K 等），不满足时自动禁用。",
+        "engine_change": "需改 SGLang 的 DSA 后端内存布局与 graph 缓冲分配，不改模型执行路径。",
+        "active": "PR #58655，未合入（依赖 #58640）"
+      },
+      "url": "https://github.com/sgl-project/sglang/pull/58655",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1392",
+      "line": "nvidia",
+      "name": "SGLang：流水并行传输默认回到 NCCL",
+      "scenario": [
+        "S2"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "engine": "sgl-project/sglang PR #62281（已 closed；替代 #56649）",
+      "gain": "官方 PR 实测：#56649 让 `--pp-transport-backend auto` 在 PD prefill server 上用 copy engine 传输 stage 之间的 hidden states，实测并不是免费的——Qwen4-35B-A3B 的 prefill 在 H200 与 H100 上 4K prompt 掉约 1%，可装的 KV cache token 少 0.6%~2.5%。copy engine 还用 `cuMemsetD32Async` 通知下一个 stage，而驱动文档没有承诺轮询该 flag 的 stage 能看到之前 staged 的数据（`cuStreamWriteValue32` 文档承诺这种 fence），未见不匹配但失败会静默。改法：默认回到 NCCL，copy engine 保留为 opt-in（它让 Qwen3-8B 的 prefill 在 32K prompt 上升 8%~12%）；`auto`（默认）与 `nccl` 不再设置任何 copy engine 设施（无 rank 间投票、无 NVLink 探测、无 staging buffer）；请求 copy engine 但拿不到时记警告并回退 NCCL。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中，但 copy engine 占用的 staging buffer 会挤掉 KV cache 配额（token 少 0.6%~2.5%）。",
+        "consist": "一致性：copy engine 的 `cuMemsetD32Async` 通知语义没有被驱动文档保证，失败是静默的。",
+        "block": "阻塞项：默认值回退是一次行为变更，依赖 copy engine 获得吞吐提升的部署需要显式打开。",
+        "engine_change": "需改 SGLang 的 PP 传输后端选择逻辑，不改模型执行路径。",
+        "active": "PR #62281，已 closed（回退已合入）"
+      },
+      "url": "https://github.com/sgl-project/sglang/pull/62281",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1393",
+      "line": "nvidia",
+      "name": "SGLang 分离部署：blocked tick 上也要排空失败的预分配请求",
+      "scenario": [
+        "S2"
+      ],
+      "layers": [
+        "L4"
+      ],
+      "engine": "sgl-project/sglang PR #62566（`python/sglang/srt/disaggregation/decode.py`）",
+      "gain": "官方 PR 描述：`DecodePreallocQueue.process_decode_queue` 在 blocked tick（被撤回的 decode batch 或 off-interval 轮询 tick）跳过准入时，`move_preallocated` 里的失败排空也一起被跳过——已绑定但未发布的预分配条目如果失败或超时会一直卡在队列里，直到准入恢复。另外 PP1 正常 tick 上，某 rank 局部标 `FINISH_ABORT` 可以提前 pop 而不并入 MIN 归约，导致各 rank 的队列长度在下一 tick 不一致。改法：把 PP1 的 bound-and-unpublished 握手归约与失败排空抽成独立阶段，正常 tick 仍跑一次，blocked tick 以 `failures_only` 模式也跑（不接新请求、不复制 ready 时间戳、不碰传输页）；把局部 `FINISH_ABORT` 并入两条 PP1 路径的 MIN 状态归约。验证：blocked-tick 失败排空在持续撤回下从 >16 tick 降到 1 tick、`interval=4` 时从 4 tick 降到 1 tick，通知/输出/清理/释放/tracker 各执行一次且零残留。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中，是预分配队列的排空。",
+        "consist": "一致性：PP1 各 rank 的队列长度必须一致，否则 MIN 归约会选错。",
+        "block": "阻塞项：blocked tick 走的是 `failures_only` 模式，不能顺带做准入，否则会破坏「撤回」语义。",
+        "engine_change": "需改 SGLang 分离部署的 decode 预分配队列调度，不改模型执行路径。",
+        "active": "PR #62566，未合入"
+      },
+      "url": "https://github.com/sgl-project/sglang/pull/62566",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1394",
+      "line": "nvidia",
+      "name": "SGLang Intel：CPU 稀疏 MLA 与分页 FP8 DSA KV 反量化 kernel",
+      "scenario": [
+        "S4"
+      ],
+      "layers": [
+        "L1",
+        "L2"
+      ],
+      "engine": "sgl-project/sglang PR #62400（`python/sglang/kernels/aot/csrc/cpu/flash_mla.cpp`）",
+      "gain": "官方 PR 描述：GLM-5-Next（GLM-5.3-Flash）与 DeepSeek-V3.2/V4.1 使用 DSA 吸收式 MLA（GLM-5-Next `qk_rope_head_dim=0, d_v=256`；DSV3.2 是 `512+64`；DSV4.1 是 `512+0` 带 `attn_sink` 与 `topk_length`）与打包的 FP8 DSA KV cache；此前 Xeon CPU 既没有原生稀疏 MLA forward kernel（`flash_mla_sparse_fwd_cpu`），也没有分页 FP8 DSA KV 反量化（`dequantize_k_cache_paged_dsa_cpu`）。改法：新增 AMX/AVX-512 的 `flash_mla_sparse_fwd_cpu`（prefill 与 decode 统一，直接经 `indices`（int32，-1 为无效哨兵）索引进分页 KV cache，支持 `d_v=256/512`、NoPe MLA、attn_sink、topk_length、BF16 与打包 DSA FP8 KV（`pack_vnni_sparse` 内融合在线反量化）、load-once pack-twice 的 VNNI-2 策略配自适应 L2 大小 `BLOCK_N`（512/256/64）、head-block KV pack 在 64-head BRGEMM 子块间共享、自适应 1 段 vs 2 段 Split-K 用 `cpu::Workspace`、AVX-512 快路径索引校验），以及 AVX-512 的 `dequantize_k_cache_paged_dsa_cpu`（经 `page_table_1_flattened`（int32/int64）gather 打包 FP8 DSA KV 行 `[NoPE fp8 | 每 128 一个 fp32 scale | 可选 RoPE bf16]`，支持 2D/3D flat、4D contiguous 与 4D 非打包 `paged_layout`（由调用方提供行偏移 lambda），复用 `vec_pack.h` 的 `mm512_load_vec`（`CVT_FP8_TO_BF16_EXACT`）做位精确的 FP8 E4M3→BF16 反量化（含次正规数、±0）、ahead-by-4 cacheline 预取、`parallel_for(num_tokens, threshold, ...)` 在小批量时跳过 OpenMP fork/join）。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中，是 CPU 侧的稀疏注意力与 KV 反量化。",
+        "consist": "一致性：FP8→BF16 的反量化必须位精确（次正规数与 ±0 都要对），否则 KV 内容会漂移。",
+        "block": "阻塞项：依赖 AMX/AVX-512 指令集与 `page_table_1_flattened` 的具体布局约定；4D 非打包 `paged_layout` 需要调用方提供行偏移 lambda。",
+        "engine_change": "需改 SGLang 的 CPU kernel 源码并重新编译 AOT kernel，不改卸载语义。",
+        "active": "PR #62400，未合入"
+      },
+      "url": "https://github.com/sgl-project/sglang/pull/62400",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1395",
+      "line": "nvidia",
+      "name": "lmdeploy：被抢占的行保留 block 后不再追加共享前缀 block",
+      "scenario": [
+        "S1"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "engine": "InternLM/lmdeploy PR #5525（修 #5524）",
+      "gain": "官方 PR 复现：`BlockTrie.match()` 从序列 cursor 走 trie，但把匹配到的共享 block 追加到序列表末尾（`trie.py:502-556`）；decode 时只有行分配下一个 block 才挂上完成的 block（`scheduler.py:471-472`），该增长失败时 `schedule_running()` 抢占该行并保留它的全部 block，于是 cursor 落后于表。若另一请求有相同 token 并挂了自己的那份 block（例如贪心重复 prompt），重入时匹配到它并追加在保留 block 之后，该请求把下一段 KV 写进共享 block，覆盖另一请求的 KV 与缓存前缀。调度器级复现：`a` 的表变成 `[0, 1, 2]`，其中 block 2 是 `b` 对 token `[5,6,7,8]` 的缓存 block，`a` 把位置 8 写进了持有 `b` 位置 4 的槽位。改法：`_PrefillAdmissionAttempt._has_private_local_tail()` 在序列持有超出其 trie cursor 的 block 时也返回 True，重入因此跳过匹配（它本就有直到历史所需的全部 block），之后 `BlockTrie.allocate()` 在各自位置挂接或去重（复现里 `a` 最终为 `[0, 2, 3]`）；SSM checkpoint 路径（`_apply_state_checkpoint_hit`）同样从 cursor 追加，由同一守卫覆盖。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：命中的是别的请求的共享 block，表现为输出质量劣化而非未命中。",
+        "consist": "一致性：典型的「命中即错」——写进别人持有的 block，破坏对方的 KV 与前缀缓存。",
+        "block": "阻塞项：守卫要同时覆盖普通分配与 SSM checkpoint 两条路径。",
+        "engine_change": "需改 lmdeploy 的调度器准入与 BlockTrie 分配逻辑，不改模型执行路径。",
+        "active": "PR #5525，未合入"
+      },
+      "url": "https://github.com/InternLM/lmdeploy/pull/5525",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1396",
+      "line": "nvidia",
+      "name": "lmdeploy：Mooncake repair 回滚时恢复失败的 prefill 元数据",
+      "scenario": [
+        "S3"
+      ],
+      "layers": [
+        "L4"
+      ],
+      "engine": "InternLM/lmdeploy PR #5521",
+      "gain": "官方 PR 描述：decode save 可能替换同一 producer 的失败 prefill 写；若在派发前 CPU 包构造失败，只丢替换件会丢掉原始的失败记录；回滚普通的 final suffix 也可能报出从未存过的页，或改变后续轮的覆盖。改法：在排队的 repair 上保留被顶替的写元数据，只为匹配的发布恢复它，并对仍在飞的原写清除 superseded 标记；save cursor 回退到「当前值与被取消写起点」里的较小者；更早一轮的 decode save 跳过 cursor 更新、已结束的请求保持关闭。已派发的写保留租约，best-effort 策略不变、不加自动重试。回归：八个新 AR/MTP 用例在 `1a3d6b15` 上失败，覆盖「早期 prefill 失败后普通 suffix 已排队」以及下一轮独立匹配 0/64/192 token 后回滚。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：元数据被顶替后，外部层的命中判定可能指向一个不存在的对象。",
+        "consist": "一致性：回滚若报出从未存过的页，会让索引与实际存储不一致。",
+        "block": "阻塞项：只处理已派发与未派发两种状态的区分，已派发的写保留租约。",
+        "engine_change": "需改 lmdeploy 的 Mooncake 写入元数据与 repair 队列逻辑。",
+        "active": "PR #5521，未合入"
+      },
+      "url": "https://github.com/InternLM/lmdeploy/pull/5521",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1397",
+      "line": "nvidia",
+      "name": "lmdeploy：borrower 推进时保留 producer 待存的 decode checkpoint",
+      "scenario": [
+        "S3"
+      ],
+      "layers": [
+        "L4"
+      ],
+      "engine": "InternLM/lmdeploy PR #5520",
+      "gain": "官方 PR 描述：last-only decode saving 下两个请求可以共享一个尚未存入 Store 的本地 checkpoint；borrower 推进原先会释放该 checkpoint 并让 producer 的待存失效，而 borrower 可能有不同的私有 page，过不了 KV 与 state 的配对检查，最后两个请求都存不成。改法：borrower 推进时如果 producer 仍能存该 checkpoint，就只丢自己那一份引用（producer 可能在同一 forward 内已结束，状态为 `STOPPED`）；引擎把等待最终保存的 ID 传给 checkpoint 确认，再在返回响应前调 `save_last`。只影响当前 batch 内的替换与共享；淘汰优先级、取消、generation 检查、pinning 与 KV/state 配对都不变，保存仍是 best effort，不需要公开 API 或配置改动。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：存不进去的 checkpoint 在下一轮就查不到，表现为外部命中缺失。",
+        "consist": "一致性：共享引用计数错乱会让 producer 与 borrower 同时丢数据。",
+        "block": "阻塞项：状态机要能区分「producer 还在这一 forward 内」与「已结束」两种情形。",
+        "engine_change": "需改 lmdeploy 的 paging 层的 checkpoint 引用计数与保存时序。",
+        "active": "PR #5520，未合入"
+      },
+      "url": "https://github.com/InternLM/lmdeploy/pull/5520",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1398",
+      "line": "nvidia",
+      "name": "lmdeploy：共卡 rollout 的请求支持中途挂起帧",
+      "scenario": [
+        "S6"
+      ],
+      "layers": [
+        "L2"
+      ],
+      "engine": "InternLM/lmdeploy PR #5489（配套 XTuner PR InternLM/xtuner#2581）",
+      "gain": "官方 PR 描述：共卡 RL Agent 训练场景里，每步 FSDP 训练前推理引擎必须 `POST /sleep?level=2` 释放权重与 KV Cache，换权之后 `POST /wakeup` 恢复。但 `/sleep` 目前只支持直接取消在途请求（`mode=\"cancel\"`），对长思考、多步工具调用的 Agent 请求两难：睡前排空会被最慢的长尾拖死，睡时取消会丢弃已生成的前半段 token、打断外层 HTTP 连接，导致下游 Agent 报错或从头重来。本 PR 为 PyTorch 后端引入 opt-in 的 `mode=\"suspend\"` 中腰挂起帧：`AsyncEngine.generate()` 内部让在途的 OpenAI `/v1/chat/completions` 与 Anthropic `/v1/messages` 请求透明跨越 `sleep(level=1|2)` → 权重更新 → `wakeup(tags=weights)` → `wakeup(tags=kv_cache, policy_version=S)`，唤醒后从已生成的精确 token 前缀继续采样，不打断外层 HTTP 请求；对公开请求体 0 新增字段、0 自定义请求头。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中，是训推分离时的请求生命周期。",
+        "consist": "一致性：挂起期间换过权重，恢复时必须用新权重继续采样，不能沿用旧权重的 KV。",
+        "block": "阻塞项：只支持 PyTorch 后端；`/sleep?level=2` 会释放 KV Cache，挂起帧必须跨过一次完整的权重更换。",
+        "engine_change": "需改 lmdeploy 的 `/sleep`、`/wakeup` 与请求生成循环，不改模型执行路径。",
+        "active": "PR #5489，未合入"
+      },
+      "url": "https://github.com/InternLM/lmdeploy/pull/5489",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1399",
+      "line": "nvidia",
+      "name": "FlexKV：TensorRT-LLM connector 把失败的 GET 当成加载完成上报",
+      "scenario": [
+        "S3"
+      ],
+      "layers": [
+        "L3",
+        "L4"
+      ],
+      "engine": "FlexKV PR #401（issue，taco-project/FlexKV）",
+      "gain": "官方 issue 复现（CPU 可跑）：`FlexKVSchedulerConnector.query_finished_task` 把每个完成的 GET 都加进 `finished_recving`，不管 `response.status` 是什么（`flexkv/integration/tensorrt_llm/trtllm_adapter.py` L445 @ b7f3219），失败只被记日志和计数（L451-455）。`build_connector_meta`（L486-493）把这份列表发给 worker，`FlexKVWorkerConnector.get_finished`（L597-603）把它当作加载完成返回给 TensorRT-LLM。TRT-LLM 随后把请求退回 `CONTEXT_INIT`（`tensorrt_llm/_torch/pyexecutor/kv_cache_connector.py` v1.1.0rc5），而 connector 匹配的 token 在请求加入时就已经按 `setPrepopulatedPromptLen(prepopulatedPromptLen + numConnectorMatchedTokens)` 计入已算 token（`WindowBlockManager::addSequence`）。于是请求在 GET 从未写过的 GPU block 上做注意力，读到前任主人留下的内容——**输出是错的，而且不报错**。FlexKV core 本身在这些情况下会返回 FAILED（传输失败见 #237，失败的 prefetch 会让继承它的 GET 一起失败见 #382）；vLLM connector 用 `KVConnectorTransferResults`、`report_failed_loads` 上报这类失败，SGLang connector 把它们当作未命中，只有 TRT-LLM connector 始终当作已加载。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：命中的是从未被写入的块，命中率与传输成功率都正常，错误只在输出里体现。",
+        "consist": "一致性：请求在别人的残留数据上做注意力，是典型的「命中即错」。",
+        "block": "阻塞项：需要 TRT-LLM 侧能区分「加载完成」与「加载失败」，或由 connector 侧自行过滤失败项。",
+        "engine_change": "需改 FlexKV 的 TensorRT-LLM connector 的完成上报路径。",
+        "active": "issue #401，2026-12-28 建，修复在 #402，未合入"
+      },
+      "url": "https://github.com/taco-project/FlexKV/issues/401",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1400",
+      "line": "nvidia",
+      "name": "FlexKV：TensorRT-LLM connector 注册每 rank 的 KV 布局并拒绝失败 GET",
+      "scenario": [
+        "S3"
+      ],
+      "layers": [
+        "L3",
+        "L4"
+      ],
+      "engine": "FlexKV PR #402（fixes #400 与 #401）",
+      "gain": "官方 PR 描述，两个独立修复：(1) KV 几何——`trtllm_adapter.py` 的 `register_kv_caches` 把 `num_head` 注册为本 rank 的 KV head 数（`num_kv_heads // tp_size`，`num_kv_heads == 1` 时为 1；FlexKV 在 attention DP 下的 `tp_size` 已经是 1，与 TensorRT-LLM 的池一致），`num_kv_heads` 保持模型级（与 vLLM、SGLang connector 一致）；`num_kv_heads` 不能被 `tp_size` 整除、或者 `num_head * head_size * tokens_per_block` 与池的最后一维不一致时抛 `ValueError`（#68 删过类似检查）。`config.py` 的 `post_init_from_trt_config` 去掉 `num_attention_heads != num_key_value_heads` 断言，优先用配置里的 `head_dim`、否则用 `hidden_size // num_attention_heads`，`num_key_value_heads` 默认等于 attention heads，读不到模型配置时抛 `RuntimeError` 而不是记日志。(2) 不把失败的 GET 当成已加载。**行为变更**：以下几种配置现在会在启动时以明确错误失败，而之前能启动但会提供错误的 KV——KV head 在 TP rank 间复制（例如 Qwen3-30B-A3B 或 Qwen3-235B-A22B 的 4 个 KV head 在 TP8 且无 attention DP）、NVFP4 KV cache（TensorRT-LLM 会把池的最后一维减半，形状检查因此失败）、FlexKV 读不到的 HF 配置（例如没有顶层 text 字段的多模态配置如 `Gemma3Config`）。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：注册的布局不对时，「命中」指向的是错误的 head 集合。",
+        "consist": "一致性：几何不一致是静默错误，必须在启动期拦住而不是运行时才发现。",
+        "block": "阻塞项：这是破坏性变更——KV head 复制、NVFP4 KV cache、读不到的多模态配置都会从「静默出错」变成「启动失败」。",
+        "engine_change": "需改 FlexKV 的 TensorRT-LLM adapter 的布局注册与配置解析。",
+        "active": "PR #402，2026-12-28 建，未合入"
+      },
+      "url": "https://github.com/taco-project/FlexKV/pull/402",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1401",
+      "line": "nvidia",
+      "name": "AIBrix 网关：NIXL push 模式下要同时带 transfer_id",
+      "scenario": [
+        "S2"
+      ],
+      "layers": [
+        "L4"
+      ],
+      "engine": "vllm-project/aibrix issue #4060（`pkg/plugins/gateway/algorithms/pd/transfer/shfs.go`）",
+      "gain": "官方 issue 实测（真 vLLM、单机 1 prefill + 1 decode、Qwen/Qwen3-1.7B、`temperature=0`、492-token prompt、两腿同 `X-Request-Id`）：vLLM v0.36.0 用 `transfer_id` 配对 push 传输的 prefill 与 decode 两腿（vllm-project/vllm#59758 引入并标为对 router 的破坏性变更，vllm-project/router#338 是配套改动），而 v0.35.0 用 request id 配对（网关本来就以 `X-Request-Id` 发送）。默认的 `shfs` agent 不发送 `transfer_id`，prefill pod 于是返回 200 并带 `\"kv_transfer_params\": null`，同时打日志「Push mode: router did not set transfer_id in kv_transfer_params; P drops its prefilled KV and D has to prefill again.」。`SHFSAgent.MergePrefillResponse` 只跳过缺失的键，显式的 null 是错误，网关因此让整个请求失败：「failed to select target pod … kv_transfer_params has unexpected type Null, expected object」。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中，但 prefill 的 KV 被丢弃、decode 重新 prefill，表现为延迟与算力浪费。",
+        "consist": "一致性：两腿必须用同一个 `transfer_id` 配对，否则 KV 会传到错误的请求。",
+        "block": "阻塞项：网关侧要跟着 vLLM v0.36.0 的破坏性变更一起升级；只升级一侧会直接 503。",
+        "engine_change": "需改 AIBrix 网关的 shfs agent 的请求构造与响应合并，不改模型执行路径。",
+        "active": "issue #4060，2026-12-28 更新，未修复"
+      },
+      "url": "https://github.com/vllm-project/aibrix/issues/4060",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1402",
+      "line": "nvidia",
+      "name": "AIBrix 网关：批量 completions 的每个 prompt 不能共用同一个 kv_transfer_params",
+      "scenario": [
+        "S2"
+      ],
+      "layers": [
+        "L4"
+      ],
+      "engine": "vllm-project/aibrix issue #4062（`pkg/plugins/gateway/algorithms/pd/transfer/shfs.go:51-59, 65-103`）",
+      "gain": "官方 issue 复现：`routing-strategy: pd` 且用 vLLM engine（默认 `AIBRIX_KV_CONNECTOR_TYPE=shfs`）时，一个带多个 prompt 的 `/v1/completions` 请求（`\"prompt\": [\"...\", \"...\"]` 或 token-ID 列表）通过校验并走 PD 路径，之后**每个 prompt 都从第一个 prompt 的 KV 解码**。网关把整个 body 发给 prefill pod（`SHFSAgent.AugmentPrefillRequest`），然后 `SHFSAgent.MergePrefillResponse` 把 prefill 响应里那**一个** `kv_transfer_params` 对象拷进 decode body，而 decode body 仍带着全部 prompt。vLLM 侧：批量 completions 的每个 prompt 都是独立的引擎请求（`f\"{request_id}-{i}\"`）、各有自己的 KV block，NIXL connector 对每个都返回各自的 `kv_transfer_params`（`remote_block_ids`、`remote_request_id`）（`vllm/entrypoints/openai/completion/serving.py:156-177`、`vllm/distributed/kv_transfer/kv_connector/v1/nixl/pull_scheduler.py:281-283`，v0.31.0），但 completions 响应只带第一个 prompt 的参数（`completion/serving.py:635` v0.31.0、`:639` v0.32.0）；到了 decode pod，请求级 `kv_transfer_params` 被放进每个 prompt 的 `SamplingParams`（`completion/protocol.py:357` v0.31.0、`:380-382` v0.32.0），NIXL decoder 不检查这些块属于哪个 prompt 就照读——按自己 prompt 的长度读取（`nixl/pull_scheduler.py:59-65`），并把远端 block 列表裁剪到自己的 block 数（`nixl/base_worker.py:3488-3490`）。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：每个 prompt 都「命中」了第一个 prompt 的 KV，命中率虚高而输出全错。",
+        "consist": "一致性：跨请求的 KV 串用，是最危险的一类卸载缺陷。",
+        "block": "阻塞项：网关要把批量请求拆成逐 prompt 的 KV 传输参数，或者 vLLM 侧要按 prompt 返回参数。",
+        "engine_change": "需改 AIBrix 网关的批量请求处理（或 vLLM 的 completions 参数返回），不改模型执行路径。",
+        "active": "issue #4062，2026-12-28 更新，未修复"
+      },
+      "url": "https://github.com/vllm-project/aibrix/issues/4062",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1403",
+      "line": "nvidia",
+      "name": "llm-d：昇腾 910C 上 vLLM 基线与 vLLM/SGLang 的 P/D 分离部署",
+      "scenario": [
+        "S2"
+      ],
+      "layers": [
+        "L4"
+      ],
+      "engine": "llm-d PR #3381（昇腾 910C / Atlas A3，Linux ARM64；相关 #3272、#3129）",
+      "gain": "官方 PR 描述：新增对华为昇腾 910C（Atlas A3，Linux ARM64）跑 `Qwen/Qwen3-32B` 的社区支持——优化基线（vLLM）在**一张双芯卡**上跑 1 副本（TP=2，设备串 `huawei.com/Ascend910C: \"1\"`）；P/D 分离（vLLM 与 SGLang 各一套）跑 `1P + 1D`（每角色 TP=2，Pod 网络且不用 `hostNetwork`），vLLM 用 `MooncakeConnectorV1`、SGLang 用昇腾 `MemFabric`（配一个 headless store Service）。验证环境是自管 Kubernetes（Linux ARM64）、昇腾 910C、`quay.io/ascend/vllm-ascend:v0.32.0rc1-a3` 与 `quay.io/ascend/sglang:v0.5.22-cann9.1.0-a3`。集群端到端检查（经 Router 的非流式与 SSE 流式）覆盖：vLLM 基线的单副本服务与重复 prompt 的 prefix-cache 复用；vLLM P/D 的 Router/sidecar 交接、跨两个 Decode TP rank 的 `MooncakeConnectorV1` KV 读、两侧角色各自的 prefix caching；SGLang P/D 的 headless store 发现、跨两个 TP rank 的 MemFabric KV 传输、Radix Cache 复用。本地检查通过 `kubectl kustomize`、`scripts/guide.py`、`pytest`、`yamllint`、`markdownlint`。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：prefix cache 复用与 KV 传输都验证了，但没给出命中率与延迟数字。",
+        "consist": "一致性：Mooncake 与 MemFabric 两条 KV 传输路径分别验证，不能把一条的结论套到另一条。",
+        "block": "阻塞项：依赖 `quay.io/ascend/vllm-ascend:v0.32.0rc1-a3` 与 `quay.io/ascend/sglang:v0.5.22-cann9.1.0-a3` 两个镜像的具体版本。",
+        "engine_change": "需在 llm-d 的 guide/overlay 里新增昇腾 910C 的部署配置，不改引擎。",
+        "active": "PR #3381，2026-12-22 建、2026-12-28 更新，未合入"
+      },
+      "url": "https://github.com/llm-d/llm-d/pull/3381",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "N1404",
+      "line": "nvidia",
+      "name": "llm-d：昇腾 910B3 上的 vLLM 与 SGLang P/D 分离示例",
+      "scenario": [
+        "S2"
+      ],
+      "layers": [
+        "L4"
+      ],
+      "engine": "llm-d PR #3129（已 closed；昇腾 910B3 ARM64 + HAMi）",
+      "gain": "官方 PR 描述：新增华为昇腾 910B3 的 vLLM 与 SGLang P/D 分离示例，跑 Qwen3-32B，1 个 Prefill 与 1 个 Decode、每角色 TP=2（共 4 个 NPU），使用共享的 P/D Router 配置；另加一个 Qwen3-32B 的 vLLM 优化基线（单副本 TP=2，跑在两个 NPU 上）。验证：Kustomize 与 Helm 渲染、guide 与 README 检查、shell 语法检查，以及 103 个 guide 测试在本地通过；集群测试在自管 Kubernetes 上用昇腾 910B3 ARM64 与 HAMi 完成——P/D 分离下用 vLLM 与 SGLang 都验证了 Qwen3-32B 的 1 Prefill + 1 Decode、每角色 TP=2；vLLM 优化基线验证了 Qwen3-32B 服务与 prefix-cache 感知的路由。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：prefix-cache 感知的路由被验证，但没有给出命中率数字。",
+        "consist": "一致性：910B3 与 910C 的架构不同，两套示例不能互相套用。",
+        "block": "阻塞项：依赖 HAMi 与自管 K8s 环境；示例是 guide 层面的，升级引擎镜像时需重新验证。",
+        "engine_change": "需在 llm-d 的 guide/overlay 里新增昇腾 910B3 的部署配置，不改引擎。",
+        "active": "PR #3129，已 closed（已合入）"
+      },
+      "url": "https://github.com/llm-d/llm-d/pull/3129",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "A514",
+      "line": "ascend",
+      "name": "vLLM-Ascend KV Pool：layerwise pooling 支持 prefix match unit 的页内恢复",
+      "scenario": [
+        "S4"
+      ],
+      "layers": [
+        "L2",
+        "L4"
+      ],
+      "engine": "vLLM-Ascend PR #29092（相关 #25094）",
+      "gain": "官方 PR 描述：layerwise AscendStore 此前把外部前缀复用向下取整到整页，即使 vLLM 可以在页内恢复——1152-token 页配 128-token 匹配单元时，6400-token 的可恢复前缀**丢 640 token** 复用。目的：在每个所需 group 与 rank 都能恢复前缀时，把那段后缀复用到 resident 的 full-attention 与 Mamba cache 上，支持 MTP，初始范围限定 TP 布局匹配且 PP/PCP/DCP 均为 1。实现：与现有 AscendStore 路径共享候选查找，由 Core 的 manager 选恢复边界、要求精确的 recurrent checkpoint，并允许更长的 attention entry 覆盖更短的前缀；保留调度器的 block table，写完成前保留 checkpoint 来源。架构分工：Core 拥有前缀有效性，AscendStore 拥有物理传输区间与发布；layerwise batch builder 裁剪有效的 token 行，同时保留 Memcache GVA 与 Mooncake block-key 传输所需的布局偏移；pool key 区分 match unit、lookahead 与 MTP 深度；不需要新增 CLI 选项。测试在 `9f9d4a99e` 之上跑 `pytest -q tests/ut/distribute...`。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：命中在页内但被整页取整抹掉，表现为每次都少复用一整段（1152-token 页配 128-token 单元即丢 640 token）。",
+        "consist": "一致性：pool key 必须把 match unit、lookahead 与 MTP 深度分开，否则不同匹配粒度的实例会互相误命中。",
+        "block": "阻塞项：初始范围限定 TP 布局一致且 PP/PCP/DCP 均为 1；与 #25094 是两条并行的页内恢复路线，合并前需要比较。",
+        "engine_change": "需改 vllm-ascend 的 layerwise batch builder 与 pool key 构造，不改模型执行路径。",
+        "active": "PR #29092，2026-12-28 建，未合入"
+      },
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/29092",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "A515",
+      "line": "ascend",
+      "name": "vLLM-Ascend KV Pool：AscendStore 的保存改用 KVCacheManager 的 block ID",
+      "scenario": [
+        "S3"
+      ],
+      "layers": [
+        "L4"
+      ],
+      "engine": "vLLM-Ascend PR #29080（part of #28316；用 vllm#74533 引入的公开 API）",
+      "gain": "官方 PR 描述：AscendStore 需要在请求结束后保住异步保存的源页，此前由 connector 直接伸进 Python block pool 操作；把所有权操作移到 manager 之后，就能用 vllm#74533 引入的公开 API。实现：一次绑定 manager；按 group 与 block ID 跟踪每个源，保留任何页之前先校验 pool，每个 device block 每个事件只 pin 一次；worker 报告完成后逆序释放 pin，释放失败的事件继续被跟踪；有 load 在飞时，光看 device 的 free 数不足以判定其它 pool 是否空闲。架构：两条支持的 lane 都暴露 ID 操作之后，v0.36.0 的 adapter 就能下线；base connector 仍在调用旧的 pool 回调，所以两个 connector 目前都直接绑 manager，等那个回调消失后再恢复。范围与 A3、B1 共享：A3 的 `LayerwisePoolConnector.bind_kv_cache_manager()` 要把同一个 manager 转发给内嵌的 `KVPoolScheduler`，否则 PD 路径会调到已被移除的 `bind_gpu_block_pool()`；B1 的 EngineCore Sentinel 重试钩子在 worker I/O 停止、输出排空之后委托给 `KVPoolScheduler.retire_pending_save_events()`；按与 RFC 作者的约定，`has_pending_block_frees()` 在 vLLM 暴露公开查询之前保留最后一次引用检查。本改动不开放任意 pool ID，也不涉及 Rust 后端。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中，是保存路径的页生命周期管理。",
+        "consist": "一致性：pin 与释放的配对错误会让源页在别处被复用后仍被写出，等于把别人的 KV 存进外部层。",
+        "block": "阻塞项：依赖 vllm#74533 的公开 API 与两条 lane 都支持 ID 操作；A3 侧的 manager 转发是必须同批改的。",
+        "engine_change": "需改 vllm-ascend 的 AscendStore connector 与 manager 绑定方式，不改模型执行路径。",
+        "active": "PR #29080，2026-12-28 建，未合入"
+      },
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/29080",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "A516",
+      "line": "ascend",
+      "name": "vLLM-Ascend KV Pool：AscendStore 异步保存，避免跨节点复制阻塞请求调度",
+      "scenario": [
+        "S2"
+      ],
+      "layers": [
+        "L4"
+      ],
+      "engine": "vLLM-Ascend issue #29035（与 vllm#78438 同题；性能对比用 `fanxx478g/Mooncake_2026kvpool` 分支 `v0.3.13_261202`）",
+      "gain": "官方 issue 描述：请求结束时它的 KV block 很快被释放，但在这些 block 被复用之前，`handle_preemptions()` / `handle_released_saves()` 要等上一次保存完成——远端副本慢的话，下一个请求即使自己的 prefill 本来很快也会被拖住，形成队头阻塞。提议给 AscendStore 加一个 opt-in 的 `async_save` 模式，复用既有的 `KVCacheStoreSendingThread` 与 `finished_sending` 生命周期，不引入新的传输队列。改法：对于非 layerwise 且确有 save batch 的请求，`wait_for_save()` 只把 save batch 入队而不 join 队列；`request_finished()` 返回 `delay_free_blocks=True`；这些请求被排除在同步的 `released_req_ids` fence 之外；save batch 完成后由 Worker 上报 `finished_sending`；调度器收到该通知之后才释放对应的 block。性能对比的设置：关闭 HBM 与本地 vLLM prefix caching；场景 A 是改过的 Mooncake（producer 在 180、consumer 在 184）、B 是原版 Mooncake 同拓扑、C 是改过的 Mooncake 同机；输入长度 32K token。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中，是保存路径的阻塞传导。",
+        "consist": "一致性：block 的延迟释放意味着「已保存但未确认」的窗口变长，外部层的可见性滞后。",
+        "block": "阻塞项：依赖 `finished_sending` 生命周期贯通；仅对非 layerwise 且有实际 save batch 的请求生效。",
+        "engine_change": "需改 vllm-ascend 的 AscendStore connector 的 wait_for_save 与 block 释放时序，不改模型执行路径。",
+        "active": "issue #29035，2026-12-28 建，未修复（上游 vllm#78438 同期提出）"
+      },
+      "url": "https://github.com/vllm-project/vllm-ascend/issues/29035",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "A517",
+      "line": "ascend",
+      "name": "vLLM-Ascend HiSparse：为在飞的 decode 请求预留可写的 Host KV 页",
+      "scenario": [
+        "S4"
+      ],
+      "layers": [
+        "L2"
+      ],
+      "engine": "vLLM-Ascend PR #29029（相关 #28592）",
+      "gain": "官方 PR 描述：一个正在等待的 HiSparse decode 请求可能抢走最后一个空闲的 Host page，恰好在一个运行中的请求跨过页边界之前。16-token 页下 15-token 的 prompt 再加 12-token 的准入，可以在两页的 Host pool 上复现：下一次分配失败时仍有 123 个 device page 空闲，`RecomputeScheduler` 把请求退回重算。目的：避免当约束来自私有 Host pool（而不是 device pool）时发生可避免的重算。实现：在调用 `allocate_slots` 之前检查候选请求的物理 Host page 需求，为运行中请求的写入与未完成的 import 留出空间，并抵扣已持有或已预留的页；分配失败时走既有的推迟准入路径；每一轮等待循环里每个运行中请求只计一次（包括本轮较早准入的请求）。架构：Core 的 HiSparse manager 报的是 0 或 device-pool 失败哨兵，那不是 Host page 数，所以复用 `FullAttentionManager` 取物理数量（含可淘汰的前缀命中）；Ascend 调度器拥有这个等待循环并且知道哪些运行中请求还需要增长；device allocator 与传输协议不变。当前检查读的是 coordinator 的私有 `_import_reservations` 映射。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：命中被设备页不够挡掉而重算，但真实约束在 Host 页上。",
+        "consist": "一致性：为运行中请求预留的 Host 页若被别的请求抢走，仍会出现跨页写坏。",
+        "block": "阻塞项：需要 Core 暴露物理 Host 页数与预留数的公开查询，当前读的是 coordinator 的私有 `_import_reservations`。",
+        "engine_change": "需改 vllm-ascend 的 `RecomputeScheduler` 准入判定，不改模型执行路径。",
+        "active": "PR #29029，2026-12-28 建，未合入"
+      },
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/29029",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "A518",
+      "line": "ascend",
+      "name": "vLLM-Ascend HiSparse：MemFabric host pool 按节点分配，消除跨节点 TP 超时",
+      "scenario": [
+        "S3"
+      ],
+      "layers": [
+        "L2",
+        "L4"
+      ],
+      "engine": "vLLM-Ascend PR #28944（已 closed；固定 vLLM `15ed2a49`）",
+      "gain": "官方 PR 描述：当 HiSparse Decode 的 TP 组跨主机时，共享的 MemFabric allocator 在 TP rank 0 上起一个 loopback store，其它主机上的 rank 连各自的 loopback 地址因而超时；改成 per-rank 回退虽然避开了超时，却会在每个本地 rank 上复制整份 Host cache。实现：保留 Core 的共享布局，但每节点分配一个 MemFabric pool；用 Core 的 `get_hisparse_host_leader_rank` 与 `local_world_size` 选出每个节点的 writer 并分配节点内的 MemFabric rank；既有的 TP CPU group 交换启动元数据并传播分配错误；每个 rank 选择自己节点的端口与映射；跨节点 TP 用一个元素的 device all-reduce 排序各 writer 的事件，之后下一步才读 Host KV；单机 TP 保留原来的 broadcast。架构：每个节点的 leader 为 Mooncake PD 注册 Host 层，follower 保留自己的 Indexer 注册；握手校验用 Host group size 核对每个 TP rank 预期的层集合；分配器遵循与上游 vLLM 相同的按节点归属，不新建进程组；不启用新的 connector 组合，也不改 legacy Sparse KV Offload。测试：修订后的 CPU 套件在无 NPU 设备的容器里通过 2050 个测试。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中，是 Host 层的跨节点可达性。",
+        "consist": "一致性：节点归属变了，Host 层的副本不再全局唯一，索引与租约必须能区分节点。",
+        "block": "阻塞项：跨节点 TP 需要一次 device all-reduce 排序 writer 事件，单机路径不变；依赖 Core 的 leader 选举接口。",
+        "engine_change": "需改 vllm-ascend 的 HiSparse host pool 初始化与节点归属逻辑，不改模型执行路径。",
+        "active": "PR #28944，2026-12-28 更新，已 closed"
+      },
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/28944",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "A519",
+      "line": "ascend",
+      "name": "vLLM-Ascend KV Pool：首次启动偶发 25 GiB DRAM pool 分配 ENOMEM 的定位与规避",
+      "scenario": [
+        "S3"
+      ],
+      "layers": [
+        "L2"
+      ],
+      "engine": "vLLM-Ascend PR #29116（fixes #27988）",
+      "gain": "官方 PR 描述：2 节点 910B 的 PD 分离部署（DeepSeek-V4.1-Flash，`ascend_a2_memcache_pool` preset、DRAM 点、embedded LocalServices）在首次启动 decode 时，8 个 worker 里有 1 个的 25 GiB DRAM pool 分配失败，报 `MapSlice ... error:12 Cannot allocate memory` / `[HYBM] AllocDramMem alloc local host mem failed`，其余 7 个成功，DP supervisor 随后强杀所有 rank；重跑完全相同的命令就成功，而且整条链路（router → prefill → KV transfer → decode）端到端验证通过，说明这是瞬时竞态而不是资源不足。剩下的引擎侧重试不在本仓内（hybm 的 `AllocMemory` 回退在 `memcache_hybrid`，DP supervisor 在上游 vLLM），所以本 PR 落的只是 issue 要求的仓内部分——排障文档与处置建议。改动：在 `docs/source/developer_guide/performance_and_debug/kv_cache_pool_troubleshooting.md` 新增第 5.4 节 Q16（症状、原因——没有预留 2 MB hugepage 时 per-worker 的 pool 分配会走 `halMemAlloc` 驱动回退路径，同机并发分配可能让其中一个 worker 瞬时 ENOMEM；P/D 主机之间昇腾驱动版本不一致是一个可能的诱因；缓解——用完全相同的命令重试一次、预留 2 MB hugepage 让主要的 hugepage `mmap` 路径生效、把 P/D 主机的昇腾驱动版本对齐），并在 1.3 的错误到层对照表与 6.1 的 Route A 错误码表各加一行指向 Q16。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中，是 host DRAM 层的容量与初始化时序。",
+        "consist": "一致性：DRAM pool 是外部层的落点，起不来时整条 KV 传输链都不成立。",
+        "block": "阻塞项：真正的重试逻辑在 `memcache_hybrid` 与上游 vLLM，仓内只给了文档；驱动版本不一致这一诱因尚未证实。",
+        "engine_change": "需改 vllm-ascend 的排障文档（无代码改动），规避手段依赖运维侧预留 hugepage 与对齐驱动版本。",
+        "active": "PR #29116，2026-12-28 建，未合入（fixes #27988）"
+      },
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/29116",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "A520",
+      "line": "ascend",
+      "name": "vLLM-Ascend KV Pool：共享读会话跳过排在有效内存副本之前的 SSD 描述符",
+      "scenario": [
+        "S3"
+      ],
+      "layers": [
+        "L3",
+        "L4"
+      ],
+      "engine": "vLLM-Ascend PR #28790（fixes #27152）",
+      "gain": "官方 PR 描述：共享 KV Pool 的元数据里，如果某个 MemCache 对象的 SSD 描述符（`0` 或 `UINT64_MAX`）排在 `gva_list()` 中有效的内存副本之前，`MemcacheStoreLayoutIO.begin(writing=False)` 会在拿到读租约之后仍然拒绝这个会话，报 `MemCache allocation/read lease failed`——即使存在可用的内存副本，加载也会失败（#27152 里已复现）。改法：在 `shared_io.py` 里新增 `_select_readable_gva`，选出第一个有效且在范围内的内存 GVA（为正且小于 `UINT64_MAX`），命中即返回，尾部的畸形项因此不会造成回归；不支持的容器类型（text/bytes/mapping/set）或畸形的前导元素（bool / 非整数）产出无可用 GVA，于是 `begin()` 经既有的 abort 路径干净失败并只释放一次租约；写路径的分配行为与 `BatchResultShapeError` 语义不变。两个参数化测试函数（16 个用例）覆盖 bulk/layerwise 回退、负输入、失败时只释放一次租约、以及之后仍然有效的读。架构：这是 `vllm-ascend` 共享会话内部的缺陷，main 上没有对应修复。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：不是未命中，而是「有可用副本却拒绝会话」，表现为加载直接失败。",
+        "consist": "一致性：读租约已获取却拒绝会话，租约必须被干净释放，否则会泄漏。",
+        "block": "阻塞项：只改 `shared_io.py` 与 `test_shared_io.py`；相关开源 PR（#22770 draft、#22783、#23875）改同一片区域，合并时需协调。",
+        "engine_change": "需改 vllm-ascend 的共享会话元数据选择逻辑，不改模型执行路径。",
+        "active": "PR #28790，2026-12-26 建、2026-12-28 更新，未合入"
+      },
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/28790",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "A521",
+      "line": "ascend",
+      "name": "vLLM-Ascend KV Pool：MXFP4 量化探测改变模型哈希，导致 layerwise 缓存全数未命中",
+      "scenario": [
+        "S3"
+      ],
+      "layers": [
+        "L4"
+      ],
+      "engine": "vLLM-Ascend issue #28950（环境：Kimi K3.1 Pro + compressed-tensors MXFP4 + 昇腾 950，TP1/PP7/PCP4/DCP4，layerwise Memcache）",
+      "gain": "官方 issue 复现：预热一个前缀后再发同前缀的请求，第二个请求报告**零个外部命中 token**；另一份 trace 里用于匹配分片坐标的 `@layout` 摘要在 scheduler 侧是 `d7fe353b3ded…`，在全部 28 个 worker 上却是 `637a74de3d5a…`。原因：上游 vLLM 把 HF 的量化字典传给 `from_config()`（`vllm/model_executor/model_loader/weight_utils.py` L210-L261），Ascend 侧保留了这个引用；层初始化时 MXFP4 检测会给 worker 侧那份模型配置副本加上顶层 `group_size=32`（`vllm_ascend/quantization/configs/compressed_tensors_config.py` L352-L363），而 scheduler 侧那份不变，于是两边的 layout 哈希分叉（`vllm_ascend/distributed/kv_transfer/kv_pool/ascend_store/backend/layerwise_keys.py` L48-L59）。修法：在 `AscendCompressedTensorsConfig.from_config()` 里把字典深拷贝一次，让运行时字段留在量化器本地。环境为 vLLM-Ascend `5bbed92c`（#28330）与 vLLM `cd32c411`。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：命中率直接掉到 0，而本地命中率正常；这是最容易误判成「缓存没生效」的一类。",
+        "consist": "一致性：scheduler 与 worker 的 layout 哈希不一致，等于两个实例在用两套不同的键空间。",
+        "block": "阻塞项：修法要求量化配置在 `from_config()` 处深拷贝，任何在别处就地修改配置字典的路径都要一并排查。",
+        "engine_change": "需改 vllm-ascend 的 compressed-tensors 配置构造（纯本地改动），不改模型执行路径。",
+        "active": "issue #28950，2026-12-28 更新，未修复"
+      },
+      "url": "https://github.com/vllm-project/vllm-ascend/issues/28950",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "A522",
+      "line": "ascend",
+      "name": "vLLM-Ascend：抢占卸载恢复时选错混合模型的 Mamba state 槽位",
+      "scenario": [
+        "S1",
+        "S4"
+      ],
+      "layers": [
+        "L2"
+      ],
+      "engine": "vLLM-Ascend issue #28867（环境：vllm-ascend main `86f638ed289d480cac305f2a94b1fdbfbe74f3b5`、vLLM `a2bf3a188a584643c9e5ef558afa33badbae3959`、纯 CPU torch 2.13.0+cpu）",
+      "gain": "官方 issue 复现：混合模型带投机解码时，`PreemptOffloadScheduler` 会把被抢占请求的 `1 + num_spec_tokens` 个投机 Mamba state 槽位全部卸载；恢复时它按 `accept_token_idx = self.num_spec_tokens - (state.num_computed_tokens - request.num_tokens + 1)`（`preempt_offload/manager.py:452`）挑那个承载已提交状态的槽位。这个公式用两者的差值推算被拒 draft 的数量，只在被抢占请求的最后一次 verify 步仍在飞行中时才成立——`AsyncRecomputeScheduler` 成立（该步的输出在抢占之后才处理），`RecomputeScheduler`（`async_scheduling=false`）不成立：那时步输出已经被处理，`num_computed_tokens` 已经扣掉被拒的 draft，差值为 0，`accept_token_idx` 恒等于 `num_spec_tokens`，也就是最后一个已验证位置之后的那个槽位——**被拒的 draft 被一起恢复进了状态**。同一个公式下，async 调度在受害者没有在飞 verify 步时也应当受影响（作者未复现该场景）。复现是纯 CPU 的：探针跑真实的 `RecomputeScheduler` / `AsyncRecomputeScheduler`（混合布局、MTP）。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中，是恢复路径选错状态槽。",
+        "consist": "一致性：恢复出的 recurrent state 包含了被拒的 draft，会污染后续所有生成。",
+        "block": "阻塞项：公式的成立前提依赖调度器类型，需要分别处理 async 与 sync 两种调度路径。",
+        "engine_change": "需改 vllm-ascend 的 `preempt_offload/manager.py` 的槽位选择逻辑，不改模型执行路径。",
+        "active": "issue #28867，2026-12-28 更新，未修复"
+      },
+      "url": "https://github.com/vllm-project/vllm-ascend/issues/28867",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "A523",
+      "line": "ascend",
+      "name": "vLLM-Ascend：细粒度 DFlash 的前缀查找要受 max_length 约束",
+      "scenario": [
+        "S4"
+      ],
+      "layers": [
+        "L4"
+      ],
+      "engine": "vLLM-Ascend PR #29052（follow-up #27791）",
+      "gain": "官方 PR 描述：`_FineGrainedDFlashManager.find_longest_cache_hit` 里 `end = cdiv(limit, block_size)` 向上取整到下一个整块，把 `block_hashes[first * stride : end * stride]` 切片出来并把 `(end - first) * block_size` 作为 `max_length` 传给 `FullAttentionManager.find_longest_cache_hit`；只要 `limit` 不是 `block_size` 的整数倍、且 `len(block_hashes) * alignment_tokens > limit`，这个 `max_length` 就会越过 `limit`。后果是 `FullAttentionManager.find_longest_cache_hit` 内部的 Phase 1（全块查找）或 Phase 2（部分尾块查找）可能匹配到一个哈希严格落在 `max_length` 之外的缓存块——例如 `max_length=4800` 却匹配到 5504 处的缓存尾块，而上报的命中长度只靠 `min(limit, ...)` 裁剪。改法：在 `vllm_ascend/patch/platform/patch_single_type_kv_cache_manager.py` 里按 `limit // alignment_tokens` 切 `window_hashes`，并把 `max(0, limit - first * block_size)` 作为 `max_length` 传入；新增测试 `test_find_longest_cache_hit_respects_max_length_within_partial_block`，验证 `max_length` 之外的缓存尾块不会被匹配、而恰好在 `max_length` 处的尾块仍然命中。验证：`git diff --check` 与 `python -m py_compile` 通过；在 CPU 上按五个用例做了红绿验证（Phase 1 越界、Phase 2 越界、精确 `max_length` 命中、`limit == 0`、`first * block_size > limit`）；完整 pytest 未在本地跑（本地没有 pin 住的 vLLM 0.36.0）。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：命中长度被上报裁剪了，但实际读进来的是越过边界的块，属于「命中即多读」。",
+        "consist": "一致性：超出请求范围的数据被当成有效前缀的一部分。",
+        "block": "阻塞项：修复依赖 `alignment_tokens` 的语义正确，需要与单类型 KV cache manager 的对齐约定一起确认。",
+        "engine_change": "需改 vllm-ascend 的单类型 KV cache manager 补丁层，不改模型执行路径。",
+        "active": "PR #29052，2026-12-28 建，未合入"
+      },
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/29052",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "A524",
+      "line": "ascend",
+      "name": "vLLM-Ascend 分离部署：layerwise 代理在回调失败后可能重复派发 prefill",
+      "scenario": [
+        "S2"
+      ],
+      "layers": [
+        "L4"
+      ],
+      "engine": "vLLM-Ascend issue #29098（示例代理 `examples/disaggregated_prefill_v1/load_balance_proxy_layerwise_server_example.py`）",
+      "gain": "官方 issue 描述：layerwise 示例代理即使加了 `--max-retries 1`，仍可能对同一个 decode 的 KV 分配**发出第二次 prefill POST**。第一个 P POST 返回 HTTP 500、而同一个 `/v1/metaserver` 回调在请求清理之前又到达时，代理会把相同的 `X-Request-Id`、`remote_request_id` 与 `remote_block_ids` 再发给 P 一次——500 或者响应丢失都没法告诉代理 P 是否已经往那些块里写过。这与 #23852 和 #23840 跟踪的 HTTP 重试环是另一条重放路径：在 `metaserver()`（示例文件 L1158-L1182）里，带异常但已完成的任务被当成不存在，于是下一次回调可以为同一个 parent 再创建一个 `dispatch_prefill_batch` 任务；成功的任务会被复用。官方给出的绕行建议：对 vLLM-Ascend 0.34，改用 **MindIE Motor 3.3.0 Coordinator（原 PyMotor）**（`github.com/Ascend/MindIE-Motor` 的 v3.3.0 `docs/en/user_guide/deployment/vllm_ascend_coordinator.md`），layerwise P/D 用 `--dispatch-mode cdp` 并让 worker 的回调端口对 D 可达；Coordinator 会检查 attempt 序号（`motor/coordinator/router/dispatch.py` L482-L501）、按 prompt 串行化回调（`strategies/unified_pd.py` L1862-L1873）、并在 P 出错时停止该 attempt（L1965-L1984）。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中，是 P/D 派发的幂等性。",
+        "consist": "一致性：同一个 `remote_block_ids` 被写两次，第二次写的是另一个请求的 KV。",
+        "block": "阻塞项：代理缺少「P 是否已写入该块」的信息，HTTP 状态码无法提供；根治需要带 attempt 号的幂等协议。",
+        "engine_change": "需改 vllm-ascend 的示例代理的回调处理（或换成 MindIE Motor Coordinator），不改模型执行路径。",
+        "active": "issue #29098，2026-12-28 建，未修复"
+      },
+      "url": "https://github.com/vllm-project/vllm-ascend/issues/29098",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "A525",
+      "line": "ascend",
+      "name": "vLLM-Ascend RFC：DeepSeek-V4.1-Flash 在昇腾上的分层流水并行",
+      "scenario": [
+        "S2"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "engine": "vLLM-Ascend issue #28945（RFC）",
+      "gain": "官方 RFC 描述：昇腾长上下文服务需要讨论 Layered Pipeline Parallelism（Layered PP），首个负载是 DeepSeek-V4.1-Flash 的 CED 架构。层数相等时两个流水 stage 的工作量可能差别很大——40 层配置下原生 PP2 把 0–19 放 PP0、20–39 放 PP1；chunked prefill 时 encoder 处理整个 chunk，对于符合条件的请求 decoder 可以复用 encoder 的 KV 状态、只处理所需的尾部窗口，于是 PP1 常常早早做完自己的 chunk，然后等着 PP0 产出下一个。decode 的约束不同：两半都要处理活跃的 query，一个大 batch 可能让一个 stage 空等另一个。提议把模型划分成有序的 layer group 作为虚拟流水 stage，每个物理 stage 拥有不止一个 group——因为执行会回到第一个物理 stage 再跑一轮，称之为 sawtooth PP：PP0 拿 G0（0–9）与 G2（20–31），PP1 拿 G1（10–19）与 G3（32–39）。这些 group 保持模型的层序；调度器只准入一个逻辑 batch 一次、只预留一次 KV block，并在两轮之间携带同一批请求的身份；从 G1 回到 G2 不推进序列，也不触发新的采样步。示例流水为 `PP0/G0 → PP1/G1 → PP0/G2 → PP1/G3 → sample`。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中，是并行切分方式。",
+        "consist": "一致性：一个逻辑 batch 只预留一次 KV block，两轮共享同一批请求身份，跨 stage 的 KV 归属必须一致。",
+        "block": "阻塞项：RFC 阶段，未给出具体实现与性能数字；「不推进序列、不触发采样步」的语义需要在调度器里显式建模。",
+        "engine_change": "需改 vllm-ascend 的流水并行切分与调度（设计阶段），不改模型执行路径。",
+        "active": "issue #28945，2026-12-28 更新，RFC 阶段"
+      },
+      "url": "https://github.com/vllm-project/vllm-ascend/issues/28945",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "A526",
+      "line": "ascend",
+      "name": "vLLM-Ascend：DeepSeek V4.1 的 PCP+DCP prefill 支持流水并行",
+      "scenario": [
+        "S2"
+      ],
+      "layers": [
+        "L4"
+      ],
+      "engine": "vLLM-Ascend PR #29081（A3 部署依赖 vllm-ascend#28694）",
+      "gain": "官方 PR 描述：当 TP rank 持有不同分片时，跨流水 stage 保持 DCP 的 cache 行完整；Mooncake 的 P2P 元数据只发布生成该数据的 stage，并拒绝重复的 pull 源。实现：用全局 cache layout 解析 pool group 的归属，保留本地 group ID 与 prefetch 偏移，并为被复制的 DCP 分片选出一个 MLA writer。架构影响：A3 上的部署依赖 vllm-ascend#28694；单元测试与端到端测试按用户要求推迟。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中，是 KV 传输的发布与拉取拓扑。",
+        "consist": "一致性：重复的 pull 源必须被拒绝，否则同一块会被两个 stage 同时写。",
+        "block": "阻塞项：A3 部署依赖 #28694；单元与端到端测试都推迟了，验证证据不足。",
+        "engine_change": "需改 vllm-ascend 的 PCP/DCP prefill 的 KV 元数据发布逻辑，不改模型执行路径。",
+        "active": "PR #29081，2026-12-28 建，未合入"
+      },
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/29081",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "A527",
+      "line": "ascend",
+      "name": "vLLM-Ascend：GLM-5.3-Flash KPool 的 TP 行分片交换工作区从 O(tp*N) 降到 O(N)",
+      "scenario": [
+        "S1"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "engine": "vLLM-Ascend issue #23862（RFC，已 closed；来自 PR #20433 搬上游 `vllm#54951` 的 row sharding）",
+      "gain": "官方 RFC 描述：#20433 把上游 CUDA 的 TP prefill 行分片（`vllm#54951`）搬进 `vllm_ascend/attention/indexer_kpool.py` 用于 GLM-5.3-Flash；由于 `NPUCommunicator` 当时还没有非阻塞的变参 `all_gatherv`，#20433 回退到单个 padded 的 `torch.distributed.all_gather_into_tensor`，并使用一块在建模时分配的进程级常驻 `(scratch, gather_out)` 工作区（`indexer_kpool.py:849-857`）。这带来两个扩展性问题：① **`O(tp * N)` 的常驻 HBM 预留**——上游 CUDA（`vllm/distributed/device_communicators/pynccl.py`）、ROCm（`vllm/v1/attention/ops/rocm_aiter_mla_sparse.py`）与 XPU（`vllm/distributed/device_communicators/xpu_communicator.py`）都把交换内存绑定到 **`O(capacity)`**（`topk_indices_buffer` 的 1x–2x，与 tp 无关）；而 vllm-ascend 的 `_ensure_row_shard_exchange_workspace()` 把 `scratch` 定为 `(capacity, width)`、`gather_out` 定为 `(world_size * capacity, width)`，在显存剖析之前就常驻钉住**每 NPU `(1 + tp) * capacity * width * 4` 字节**：`max_num_batched_tokens=8192`、TP8（`width=2051`，int32）时是 **576.8 MiB/NPU**（8-NPU 节点 4.51 GiB）；16384 时 1,154.2 MiB/NPU（9.02 GiB/节点）；32768 时 2,308.4 MiB/NPU（18.03 GiB/节点）；65536（`vllm#61647` 的 64K batch 预算）时 **4,614.8 MiB/NPU**（36.05 GiB/节点），使 8×昇腾 950DT 上真实可用的 KV cache 从 `31.99 GiB` 降到 `28.05 GiB`（**每 NPU -3.94 GiB，折合 -586,594 个 KV token**）。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中，是 HBM 配额被交换工作区吃掉，直接压缩能装多少 KV。",
+        "consist": "一致性：常驻工作区在建模期就钉住，显存剖析看不到它的存在。",
+        "block": "阻塞项：根因是 `NPUCommunicator` 缺少非阻塞变参 `all_gatherv`；在拿到该能力之前只能靠缩小 `max_num_batched_tokens` 或 tp 来缓解。",
+        "engine_change": "需改 vllm-ascend 的 indexer_kpool 交换路径与 NPUCommunicator 能力，不改模型执行路径。",
+        "active": "issue #23862，2026-12-28 更新，已 closed"
+      },
+      "url": "https://github.com/vllm-project/vllm-ascend/issues/23862",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "A528",
+      "line": "ascend",
+      "name": "vLLM-Ascend：在无法派发修复的路径上拒绝 kv_load_failure_policy='repair'",
+      "scenario": [
+        "S1"
+      ],
+      "layers": [
+        "L2"
+      ],
+      "engine": "vLLM-Ascend PR #22650（Holemiss 选择性 KV 恢复的 Ascend 集成；上游 vllm#65172 / vllm-ascend#20692）",
+      "gain": "官方 PR 描述：为 vLLM-Ascend 中 opt-in 的 `kv_load_failure_policy=\"repair\"` 增加初始化期兼容性检查。通用的恢复生命周期由 vLLM Core 的三部分实现：PR #68139（结构化的 KV load 失败上报）、#68140（调度器侧的选择性 KV 恢复）、#68377（worker 侧的 KV cache 修复执行），它们引入了结构化失败上报、调度器侧的 repair 准入、`RepairWork` 分发、worker 侧的选择性重放、物理 KV 写授权以及 commit/abort 处理。但 Core 的实现依赖并非每种 vLLM-Ascend 配置都具备的执行能力——此前引擎可以接受 `repair`，却要到真正尝试恢复时才会暴露根本不可能成功。本 PR 把这些失败提前到引擎初始化，并给出可操作的错误信息说明如何解决不兼容，具体包含两个独立检查，其一是当某个 Ascend 调度器 fork 无法派发 repair 时直接拒绝。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中，是失败恢复策略的可用性前置检查。",
+        "consist": "一致性：repair 会重放部分 KV，与原缓存并存时需要写授权来避免互相覆盖。",
+        "block": "阻塞项：依赖上游三件套（vllm#68139/#68140/#68377）；不同调度器 fork 的能力不同，检查必须逐 fork 做。",
+        "engine_change": "需改 vllm-ascend 的引擎初始化校验，不改模型执行路径。",
+        "active": "PR #22650，2026-11-20 建、2026-12-28 更新，未合入"
+      },
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/22650",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "A529",
+      "line": "ascend",
+      "name": "vLLM-Ascend：GLM-5.3-Flash 的 KPool TopK decode 开销随配置的 1M 上下文放大",
+      "scenario": [
+        "S4"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "engine": "vLLM-Ascend issue #18484（复现：prefill DP2TP8 + decode DP8TP2、FULL decode graphs、`enable_flashcomm1=true`、DeepSeek MTP 5 个投机 token）",
+      "gain": "官方 issue 描述：配置 `--max-model-len 1048576` 会放大 GLM-5.3-Flash 的 KPool TopK decode 开销，即使实际请求的上下文很短——这是在分离部署的 decode 侧（DP8TP2、80 并发）里观察到的。期望行为是：提高所支持的上下文容量不应该要求每个短上下文 decode 步都对所有未使用的 pool 槽位打分与选择，但 FULL decode graph 仍必须支持请求长到配置上限。复现步骤：① 用 prefill DP2TP8 与 decode DP8TP2、FULL decode graphs、`enable_flashcomm1=true`、DeepSeek MTP 5 个投机 token 提供服务；② 跑同样的 4096 输入 / 2048 输出负载、并发 80、共 320 个请求，测量前在两个 prefill 实例上预热相同前缀；③ 对比 decode 的 `--max-model-len 133120` 与 `--max-model-len 1048576`，保持 checkpoint、其余服务设置、prefix-cache 状态与负载不变；④ 检查 KPool 的 score 张量、scorer 的 launch 范围与 TopK 的输入宽度——dense 路径是按配置的容量而不是实际可见的 pool 数来定尺寸的。**作者明确说明：第 ③ 步的受控上下文上限对比尚未完成，下面的测量只验证补丁在 1M 配置下可用，并没有确立前后加速幅度。**",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中，是 decode 步的计算量随配置上限放大。",
+        "consist": "一致性：无。",
+        "block": "阻塞项：FULL decode graph 必须支持请求长到配置上限，因此不能简单按实际长度裁剪，需要在 graph bucket 与可见 pool 数之间重新设计。",
+        "engine_change": "需改 vllm-ascend 的 KPool TopK 的 dense 路径定尺寸逻辑，不改模型执行路径。",
+        "active": "issue #18484，2026-12-28 更新，作者称受控对比未完成"
+      },
+      "url": "https://github.com/vllm-project/vllm-ascend/issues/18484",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "A530",
+      "line": "ascend",
+      "name": "vLLM-Ascend A5：GLM-5.3-Flash pooling 的 D 节点吞吐在多前缀场景退化最高 50%",
+      "scenario": [
+        "S3"
+      ],
+      "layers": [
+        "L2",
+        "L4"
+      ],
+      "engine": "vLLM-Ascend issue #21485（0.32.0RC 对比 0.30.0，昇腾 A5，pooling + PD 分离的 D 节点）",
+      "gain": "官方 issue 描述：在昇腾 A5 上，vLLM-Ascend 0.32.0RC 的 GLM-5.3-Flash pooling 在某些多前缀场景下，D 节点吞吐相比 v0.30.0 明显退化，观察到的吞吐下降最高约 **50%**。配置：模型 GLM-5.3-Flash、硬件昇腾 A5、部署为带 PD 分离的 pooling、角色为 D 节点、场景为多前缀、基线 vLLM-Ascend v0.30.0、受影响版本 v0.32.0RC。期望是相同模型、硬件、服务配置与负载下，0.32.0RC 的 D 节点吞吐应当与 v0.30.0 相当，不该退化约 50%。作者明确说明：根因尚未定位，那个约 50% 的下降是在特定场景下观察到的，不应假设它适用于全部负载；请求方向是排查 v0.30.0 与 v0.32.0RC 之间可能影响多前缀 pooling、KV cache/pool、调度或 decode 路径的性能改动。",
+      "evidence": "D",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中，是 D 节点的吞吐。",
+        "consist": "一致性：无。",
+        "block": "阻塞项：根因未定位，issue 只是提出排查请求；社区报告，未复现。",
+        "engine_change": "需要先在 vLLM-Ascend 侧定位 0.30.0 与 0.32.0RC 之间影响多前缀 pooling 的改动点。",
+        "active": "issue #21485，2026-12-28 更新，已关闭（未定位根因）"
+      },
+      "url": "https://github.com/vllm-project/vllm-ascend/issues/21485",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "A531",
+      "line": "ascend",
+      "name": "vLLM-Ascend：gpu-memory-utilization 0.98 时 INT8 KV cache 分配 OOM",
+      "scenario": [
+        "S1"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "engine": "vLLM-Ascend issue #28886（weekly E2E-upstream run 52126767579，job `e2e-upstream_singlecard` shard 1）",
+      "gain": "官方 issue 描述：weekly E2E-upstream 的 `tests/compile/fullgraph/test_basic_correctness.py` 出现 1 failed / 1 passed——`test_compile_correctness[test_setting1]`（`BAAI/bge-multilingual-gemma2`，`--runner pooling --dtype bfloat16 --max-model-len 2048 --gpu-memory-utilization 0.98`）。引擎核心在 KV cache 初始化时（`initialize_kv_cache` → `allocate_kv_cache_main` → `_allocate_kv_cache` → `_allocate_int8_cache_tensor`）在已经分配了 60.96 GiB 中的 58.90 GiB 之后还要再分配 1.98 GiB，于是引擎核心失败、测试服务以 `RuntimeError: Server exited unexpectedly.` 退出。原文报错为 `torch.OutOfMemoryError: NPU out of memory. Tried to allocate 1.98 GiB (NPU 0; 60.96 GiB total capacity; 58.90 GiB already allocated; 58.90 GiB current active; 1.06 GiB free; 59.26 GiB reserved in total by PyTorch).If reserved memory is >> allocated memory try setting max_split_size_mb to avoid fragmentation.`，位置在 `vllm_ascend/worker/v2/attn_utils.py` 的第 1646、1142 与 724 行。issue 的定性是：这是昇腾的 KV cache 分配/预算问题，而不是设备内存不足。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中，是 HBM 预算。",
+        "consist": "一致性：无。",
+        "block": "阻塞项：`gpu-memory-utilization 0.98` 下 INT8 KV cache 的分块分配需要额外的对齐余量，64 GB 卡上 1.98 GiB 的尾块放不下。",
+        "engine_change": "需改 vllm-ascend 的 INT8 KV cache 分配预算核算（attn_utils.py），不改模型执行路径。",
+        "active": "issue #28886，2026-12-28 更新，未修复"
+      },
+      "url": "https://github.com/vllm-project/vllm-ascend/issues/28886",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "A532",
+      "line": "ascend",
+      "name": "vLLM-Ascend：DeepSeek V4.1 的 block-outermost KV cache 在 A3 与 A5 上支持",
+      "scenario": [
+        "S4"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "engine": "vLLM-Ascend PR #27583（合并 #27517 的 A3 工作与 #25727 的 A5 FlashMLA 工作；测试用 vLLM `99330f377d`）",
+      "gain": "官方 PR 描述：DeepSeek V4.1 使用 vLLM 的 planner 做 block-outermost KV 存储，主页与 indexer 页各 128 token、滑窗页 32 token，注意力窗口保持 128 token。选型方式：原生 MLA（A3 或 A5）设 `VLLM_KV_CACHE_LAYOUT=BLHNC` 并传 `--block-size 128`（原生默认值不变）；A5 的 FlashMLA 传 `--attention-backend FLASHMLA_MEGA_ATTN_DSV41` 与 `--block-size 128`，后端会自动选择 BLHNC。约束：该布局要求 PP、PCP、DCP 均为 1 且关闭 HiSparse；A3 上排除 KV transfer；FlashMLA 还要求 TP1 且关闭 sequence parallelism。V2 worker 使用该布局已有的统一 allocator；indexer 的 placement 把 scale plane 计入每层的 stride，compressor 按实际的 page stride 读写；兼容的 DSpark group 共享逻辑窗口元数据，同时保留各自的 block table 与写槽；不需要任何上游 vLLM 改动。测试：在合并修订 `648fc081f` 加 vLLM `99330f377d` 上，格式化检查通过、267 个无需设备的测试通过。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中，是页布局（128 token 主页与 indexer 页 + 32 token 滑窗页）。",
+        "consist": "一致性：indexer 的 scale plane 被计入每层 stride，compressor 必须按真实 page stride 读写，否则 KV 内容错位。",
+        "block": "阻塞项：PP/PCP/DCP 必须为 1 且关 HiSparse；A3 排除 KV transfer，FlashMLA 要求 TP1 且关 sequence parallelism；该布局下 DSpark 与常规组的 block table 需要各自独立。",
+        "engine_change": "需改 vllm-ascend 的 KV cache 布局选择与 V2 worker 的分配路径，不改模型执行路径。",
+        "active": "PR #27583，2026-12-22 建、2026-12-28 更新，未合入"
+      },
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/27583",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "A533",
+      "line": "ascend",
+      "name": "vLLM-Ascend：GLM-5.3-Flash MRV2 的 PCP 查询/解码布局不匹配与混合批 KV 损坏",
+      "scenario": [
+        "S4"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "engine": "vLLM-Ascend issue #20510（已 closed；复现于 main@469c6c260，W8A8 权重、INT8 KV cache、TP1/PCP8/DP1/EP8/DCP1、MTP5）",
+      "gain": "官方 issue 描述：GLM-5.3-Flash 的 MRV2 PCP 在 prefill 与 decode 请求共享一个 batch 时，会出现 SFA/indexer 的 query 行不匹配，或者给出错误答案。复现条件是 W8A8 权重、INT8 KV cache、TP1/PCP8/DP1/EP8/DCP1、MTP5 与四个并发请求；eager 执行与 FULL_DECODE_ONLY 都受影响。四个根因：① #18744 之后 SFA 保留带 padding 的 NoPE PCP query 行，而 KPool 又独立地把 query/index 输出裁剪到实际 token 数，原生 attention 算子要求两侧行数一致；② 上游 PCP manager 的 decode 分片标志可能仍为 true，而 Ascend 的 KPool 策略要求复制式 decode，实际的输入切分与 attention 元数据因此不一致；③ 原生 PCP 预处理去重复制出来的 decode KV，但延迟的 packed-cache store 用的仍是原始的 rank-major 槽位映射——PCP8 下 18 个本地行加 6 个复制的 decode 行时，gather 出来的载荷有 102 行，而按原始 144 行的槽位布局去切分并不正确定位那些行；纯 prefill 不暴露这个不匹配。④ NoPE 的常驻 block table 只预留了 `max_num_seqs + 1` 个请求行，而 PCP 每个 prefill 可以产生两个本地 chunk，一个 eager P batch 产出 10 行撞上 9 行的缓冲并在拷贝时以 `EZ1007` 失败；graph bucket 的容量会掩盖这个不足。作者明确说明：只有第一项归因于 #18744，decode 策略、packed-cache 与 NoPE 容量这三个缺陷在该 PR 之前就已存在。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中，是混批下的 KV 内容正确性。",
+        "consist": "一致性：混合 batch 的 KV 会被写坏，表现为输出错误而非报错。",
+        "block": "阻塞项：④ 的修复是给 NoPE block table 预留两个本地 chunk；只修 ① 不足以消除混批损坏。",
+        "engine_change": "需改 vllm-ascend 的 PCP 预处理、packed-cache store 与 NoPE block table 预留，不改模型执行路径。",
+        "active": "issue #20510，2026-12-28 更新，已 closed"
+      },
+      "url": "https://github.com/vllm-project/vllm-ascend/issues/20510",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "A534",
+      "line": "ascend",
+      "name": "vLLM-Ascend：4 节点 PD 分离下 KV 池高占用时同步回载打死 worker",
+      "scenario": [
+        "S2",
+        "S3"
+      ],
+      "layers": [
+        "L4"
+      ],
+      "engine": "vLLM-Ascend issue #16342（vllm-ascend 0.23.0rc1、vllm 0.23.0、torch_npu 2.10.0.post2、CANN 26.0.rc1、固件 9.0.0.0.205、openEuler 22.03 LTS-SP4、Python 3.12.13）",
+      "gain": "官方 issue 描述：4 台 Atlas 800 A3（每台 8×Ascend910 双芯）做 PD 分离（2 prefill + 2 decode，prefill DP2×TP8、decode DP2×TP8、max-model-len 990000），KV 传输用 MultiConnector（MooncakeConnectorV1 `use_ascend_direct`，外加密 AscendStoreConnector 的 memcache 后端），跑 GLM-5.2 W4A8C8，带 MTP 投机解码与 `enable_sparse_c8`。**一天内整个集群崩了两次，两次都是单个 worker 在 CANN/驱动原生层死亡，然后按 worker 死、executor 关闭的逻辑级联，4 个节点全部退出**；主机侧查过没有问题（内存充足、无内核 OOM、无 segfault、容器没有重启），问题出在 NPU 软件栈内部。崩溃一是高并发突发下的 aicore 超时：4 个评测客户端同时启动、瞬时约 192 并发打到 PD 代理，prefill 的 worker 出现 aicore 执行超时，HCCL 看门狗 abort 整个进程组，coredumpctl 留下 8 个 SIGABRT core，4 个 DP rank 加 decode 在十几分钟内全部退出。崩溃二是 KV 池高占用时的同步回载：低并发稳定跑了 17 个小时之后，两条并行多轮长会话（约 45 万与 49 万 token、跨轮前缀驻留）把 prefill 设备 KV 池占到 **95.7%**（池总量 994095 token，启动日志打印 `Maximum concurrency for 990,000 tokens per request: 1.00x`），之后一条长请求进入调度、开始 `load_async=False` 的**同步外部 KV 池回载**，8 秒后 VllmWorker-5 死亡——之前没有任何 Python 异常、没有 core dump、也没有内核 OOM 记录，同时昇腾驱动在内核日志里打印了多张卡的 trs_drv「Logic cq stat show」队列状态；随后 4 个 DP rank 陆续 fatal、decode 全停，只剩代理空壳。第二次崩溃时 NPU KV cache 占用还不到 1%。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中，是高占用下的同步回载把驱动打到死。",
+        "consist": "一致性：外部 KV 池的副本在 worker 死亡后与设备侧状态脱节，重启后可能读到不一致的副本。",
+        "block": "阻塞项：需要昇腾驱动侧配合定位（trs_drv 队列状态），仓内无法单独复现；规避手段是把设备 KV 池占用控制在远低于 95.7% 的水位，或改用异步回载（load_async=True）。",
+        "engine_change": "需改 vllm-ascend 的 KV 池水位管理与同步回载路径（并依赖驱动修复），不改模型执行路径。",
+        "active": "issue #16342，2026-12-28 更新，未修复"
+      },
+      "url": "https://github.com/vllm-project/vllm-ascend/issues/16342",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "A535",
+      "line": "ascend",
+      "name": "vLLM-Ascend：GLM-5.2/5.3 的 PD 分离流式返回重复空分片与异常 stop_reason",
+      "scenario": [
+        "S2"
+      ],
+      "layers": [
+        "L4"
+      ],
+      "engine": "vLLM-Ascend issue #16941（已 closed；镜像 0.23.0rc1 与 0.26.0rc1，HDK 25.5.2、910B）",
+      "gain": "官方 issue 描述：按社区指导用 vllm-ascend 镜像（0.23.0rc1 和 0.26.0rc1）给 GLM 系列模型（GLM-5.2 w4a8c8 与 GLM-5.3 w8a8c8）做 PD 分离部署时，流式接口出现三个一致性缺陷：SSE 返回中出现大量相同 id 的空数据分片（`delta.content` 为空）；请求结束时 `stop_reason` 直接显示为 Token ID 154829（没有转译成 \"stop\" 之类的标准状态）；统计的 `completion_tokens` 异常显示 1868，与实际生成的有效内容不符。给出的 P 节点脚本里有一组与 KV 传输相关的环境变量：`export VLLM_MOONCAKE_ABORT_REQUEST_TIMEOUT=480`、`HCCL_CONNECT_TIMEOUT=1200`、`VLLM_ASCEND_ENABLE_FLASHCOMM1=1`、`VLLM_ASCEND_ENABLE_FUSED_MC2=1`、`HCCL_OP_EXPANSION_MODE=AIV`、`ASCEND_BUFFER_POOL=4:8`、`PYTORCH_NPU_ALLOC_CONF=expandable_segments:True`；mooncake 配置为 `metadata_server: \"P2PHANDSHAKE\"`、`protocol: \"ascend\"`、`global_segment_size: \"80GB\"`、`prefer_alloc_in_same_node: true`、`eviction_high_watermark_ratio 0.9`、`eviction_ratio 0.1`、`default_kv_lease_ttl 11000`。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中，是 PD 流式协议的一致性。",
+        "consist": "一致性：重复空分片与错误 stop_reason 说明 decode 侧的完成信号被重复或错误翻译。",
+        "block": "阻塞项：issue 未给出根因定位，需要沿 mooncake 的 `default_kv_lease_ttl` 与 abort 超时的交互排查。",
+        "engine_change": "需改 vllm-ascend 的 PD 流式响应拼装或 Mooncake 连接器的完成信号处理，不改模型执行路径。",
+        "active": "issue #16941，2026-12-28 更新，已关闭"
+      },
+      "url": "https://github.com/vllm-project/vllm-ascend/issues/16941",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "A536",
+      "line": "ascend",
+      "name": "vLLM-Ascend：GLM-5.2-W4A8C8 在 PD 分离下 D 节点的 MTP 接受率逐渐降到 0",
+      "scenario": [
+        "S2"
+      ],
+      "layers": [
+        "L2",
+        "L4"
+      ],
+      "engine": "vLLM-Ascend issue #13523（vllm/vllm_ascend 0.23.0、910B3 八机、HCCL_EXEC_TIMEOUT=200、HCCL_CONNECT_TIMEOUT=120、TASK_QUEUE_ENABLE=1、CPU_AFFINITY_CONF=1、VLLM_ENGINE_READY_TIMEOUT_S=1200）",
+      "gain": "官方 issue 描述：GLM-5.2-W4A8C8 在 PD 分离场景下，D 节点的 MTP 接受率会逐渐降低至 0。给出的启动脚本包含 `--max_model_len 204800 --max-num-batched-tokens 96 --max-num-seqs 16 --data-parallel-size 4 --gpu-memory-utilization 0.95`，以及 `PYTORCH_NPU_ALLOC_CONF=expandable_segments:True`、`ASCEND_CUSTOM_OPP_PATH` 指向 `vllm_ascend/_cann_ops_custom/vendors/custom_transformer/op_api/lib/`、`VLLM_ASCEND_EN1BLE_MLAPO=1`（注意这条本身是拼写错误的环境变量名）、`HCCL_EXEC_TIMEOUT=200` 与 `HCCL_CONNECT_TIMEOUT=120`。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：接受率归零但不代表前缀未命中——它反映的是投机采样阶段的有效 token 数，通常与 KV 回载后的状态一致性或跨节点的传输时序有关。",
+        "consist": "一致性：接受率渐降到 0 而不是突变，指向状态逐步错位而非一次性故障。",
+        "block": "阻塞项：issue 只描述现象与环境，没有给出根因；需要在八机 910B3 上复现才能定位。",
+        "engine_change": "需要先在 vllm-ascend 侧定位是 KV 回载时序还是 MTP 状态管理的问题。",
+        "active": "issue #13523，2026-12-28 更新，未修复"
+      },
+      "url": "https://github.com/vllm-project/vllm-ascend/issues/13523",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "A537",
+      "line": "ascend",
+      "name": "vLLM-Ascend：GLM-5.2 + memcache + Prefill/Decode 开 C8 时 P 节点挂死",
+      "scenario": [
+        "S3"
+      ],
+      "layers": [
+        "L4"
+      ],
+      "engine": "vLLM-Ascend issue #12533（已 closed；vllm-ascend 0.23.0rc1、Python 3.12.13、Ubuntu 22.04.5 aarch64、鲲鹏 920 7286Z 4 socket × 80 core × 2 thread、NUMA 8 节点、L2 400 MiB、L3 560 MiB）",
+      "gain": "官方 issue 描述：0.23.0rc1 + GLM-5.2 + memcache，并且 Prefill 与 Decode 都开启 C8 时推理失败——单个 curl 打 P 节点就挂死；关掉 C8 就可以正常推理。环境为 aarch64 的鲲鹏 920 7286Z（4 socket、每 socket 80 核、每核 2 线程、共 640 逻辑核、NUMA 8 节点、L2 每实例 400 MiB 共 320 实例、L3 560 MiB 共 8 实例、CPU 最高 3100 MHz 最低 400 MHz）、Python 3.12.13、Ubuntu 22.04.5、torch 2.10.0+cpu。这条同时是本期昇腾侧少见的「鲲鹏 CPU 侧」样本，指向 host 侧资源与 C8 量化 KV 的组合。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中，是 C8 量化与 memcache 后端的组合导致 P 节点挂死。",
+        "consist": "一致性：无。",
+        "block": "阻塞项：issue 只给出「关掉 C8 就正常」这一现象与硬件环境，没有根因定位。",
+        "engine_change": "需要先在 vllm-ascend 侧定位 memcache 后端与 C8 KV 的交互点。",
+        "active": "issue #12533，2026-12-28 更新，已关闭"
+      },
+      "url": "https://github.com/vllm-project/vllm-ascend/issues/12533",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "A538",
+      "line": "ascend",
+      "name": "vLLM-Ascend：隔离 Qwen3.6 的 DSpark draft block 并压缩混合 KV page",
+      "scenario": [
+        "S4"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "engine": "vLLM-Ascend PR #29037（合并分支，含 #28423 起的原始 commit，DSpark 部分自 `cf1e84556` 起）",
+      "gain": "官方 PR 描述：Qwen3.6-35B-A3B 可以用 INT8 的 QFA target 配 GDN 状态，再配一个完全由滑窗层构成的 BF16 DSpark draft。一个原生的 128-token draft block 可能占满整个 target 槽位，尽管那个槽位里大部分是 padding——于是滑窗里持有的 block ID 数量远超必要。实现：对兼容的 4096-token target，在 `--additional-config` 里设 `dspark_swa_block_size` 为 `2048`，并使用 `VLLM_KV_CACHE_LAYOUT=LBHNC`；每个 draft block 覆盖 16 个 128-token kernel page；保持窗口长度、draft group ID、调度器对齐与物理页预算不变；非法配置值会被拒绝，不兼容的布局保留原生分组；两个 DSpark 键都不给就保持原生分组。架构：在原生混合 planner 里，DFlash 的布局检查先于 DSpark 的分组标注执行；DFlash 保留自己的压缩与池放置；DSpark 路径要求兼容的 Qwen MoE target、纯滑窗的 BF16 draft 以及匹配的 page/stride 约束；不需要改 attention kernel。另有可选的独立池：本地 Qwen3.5/3.6 MoE 配 GDN、INT8 QFA 与纯滑窗 BF16 DSpark draft 时，可用 `--additional-config '{\"dspark_independent_block_pool\":true}'`。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中，是 draft block 的页粒度。",
+        "consist": "一致性：draft block 与 target 的槽位布局必须对齐，否则 draft KV 会写进 target 的保留区。",
+        "block": "阻塞项：需要兼容的 4096-token target、`dspark_swa_block_size=2048` 与 `VLLM_KV_CACHE_LAYOUT=LBHNC` 三者同时成立；非法配置会被拒绝。",
+        "engine_change": "需改 vllm-ascend 的混合 KV planner 与 DSpark 分组标注，不改模型执行路径。",
+        "active": "PR #29037，2026-12-28 更新，未合入"
+      },
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/29037",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "A539",
+      "line": "ascend",
+      "name": "vLLM-Ascend：GLM-5.1 IndexCache 的静态 S 层不再分配无用的 per-layer indexer cache",
+      "scenario": [
+        "S4"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "engine": "vLLM-Ascend issue #15866（已关闭；相关 PR：main #14783、v0.26.0rc #15756、v0.27.1rc #15758）",
+      "gain": "官方 issue 描述：GLM-5.1 的 IndexCache 在静态 S 层保留了一个 `Indexer` 模块，只为权重加载的兼容性，但运行时这些层复用另一层的 top-k 索引。此前它们仍然分配并写入每层的 indexer KV cache，尽管算出来的 indexer key 从未被消费——这造成不必要的每层内存占用以及额外的 NPU 计算与 scatter 开销。期望行为是与 GLM-5.2 的共享 indexer 层一致：不分配 per-layer indexer KV cache、不写入 per-layer indexer cache 数据、跳过静态 S 层的 indexer 预处理，同时让 MTP/nextn 层保持原有的 per-layer indexer 路径。改法：新增 `_is_mtp_layer()`；新增 `runtime_has_indexer` 以区分「为了权重加载而持有 Indexer 模块」与「真正计算并拥有 runtime indexer cache」；对静态 S 层跳过 indexer 预处理与 indexer KV cache 写入；在 `NPUModelRunner.get_kv_cache_spec()` 里跳过这些层的 indexer KV cache 分配。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中，是显存占用的浪费。",
+        "consist": "一致性：静态 S 层与共享 indexer 层混用时，若不跳过分配会出现两份 indexer 状态。",
+        "block": "阻塞项：需要正确识别「持有 Indexer 模块」与「真正拥有 runtime indexer cache」的区别，否则会误跳过 MTP/nextn 层。",
+        "engine_change": "需改 vllm-ascend 的 IndexCache 层判定与 KV 规格计算，不改模型执行路径。",
+        "active": "issue #15866，2026-12-28 更新，已关闭"
+      },
+      "url": "https://github.com/vllm-project/vllm-ascend/issues/15866",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "A540",
+      "line": "ascend",
+      "name": "vLLM-Ascend：GLM-5.3-Flash W8A8 压测中 D 节点在约 30 小时后挂死",
+      "scenario": [
+        "S4"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "engine": "vLLM-Ascend issue #21486（vLLM HEAD `5df63a7203cdb9328d824a27b682e77c7b9928be`、vLLM-Ascend HEAD `e2e591b166b73a85ec3f9b7c5de229dde84432d8`、镜像 `nightly-ci-releases-v0.32.0rc-a3-openeuler-cann9.2.1-20261104-r71`）",
+      "gain": "官方 issue 描述：在昇腾 A3 上用 vLLM-Ascend 0.32.0RC 对 GLM-5.3-Flash W8A8 做压测时，pooling + PD 分离服务的 D 节点在运行约 **30 小时 41 分钟**之后遇到 worker 异常，EngineCore 随之退出，服务再也无法正常处理请求；故障同时伴随其他并行进程里的设备执行失败与通信等待。环境：GLM-5.3-Flash W8A8、昇腾 A3、pooling + PD 分离的 D 节点、D 侧 DP=8 / TP=2 且开启 Expert Parallel、MTP 投机解码 3 个投机 token、RecoverSSM 开启（`--use-replayssm`）、调度器为 AsyncRecomputeScheduler、`max_num_seqs=40`、`max_model_len=1048576`、`max_num_batched_tokens=240`、KV cache 为 int8。首个致命异常出现在 GLM5Next RecoverSSM 的投机元数据暂存阶段（DP6 TP0 / EP12），报 `RuntimeError: numel: integer multiplication overflow`，调用路径是 `NPUWorker.execute_model` → `AscendModelRunner.execute_model` → `AscendMambaHybridModelState.prepare_attn` → `build_attn_metadata` → `AscendKDARecoverSSMMetadataBuilder.build` → `_stage_spec`，失败表达式涉及 `metadata.spec_query_start_l`。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中，是长跑下的元数据尺寸溢出。",
+        "consist": "一致性：EngineCore 退出后其他 rank 陆续 fatal，整条服务停摆。",
+        "block": "阻塞项：溢出与 `max_model_len=1048576`、`max_num_batched_tokens=240` 与 MTP 3 共同相关，需要在同样参数下长跑才能复现。",
+        "engine_change": "需改 vllm-ascend 的 RecoverSSM 元数据暂存尺寸计算（int32 溢出保护），不改模型执行路径。",
+        "active": "issue #21486，2026-12-28 更新，未修复"
+      },
+      "url": "https://github.com/vllm-project/vllm-ascend/issues/21486",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "A541",
+      "line": "ascend",
+      "name": "vLLM-Ascend：PD 分离的参考负载均衡代理加入节点容错",
+      "scenario": [
+        "S2"
+      ],
+      "layers": [
+        "L4"
+      ],
+      "engine": "vLLM-Ascend PR #28323（替代 #13165，后者 2026-12-17 因 stale 关闭且作者无法重开）",
+      "gain": "官方 PR 描述：参考 PD 分离代理 `load_balance_proxy_server_example.py` 在最近的调度器重构之后仍缺少节点故障容忍——没有主动节点健康检查（`NodeListener` 只轮询启动期的 `waiting_nodes`）、没有硬隔离（tainted 节点被降到 `TAINT_PRIORITY`，但 `_pop_valid` 在全部 tainted 时仍会返回它们）、没有请求级 failover（prefill/decode 的失败只重试同一个已经选中的节点然后失败）、没有熔断器与指标。本 PR 借鉴 vllm-router 0.1.15 的健康/熔断/failover 语义，并补上 vllm-router 自己在 PD 模式下留空的请求级 failover 缺口：① **双层健康状态**——被动 `/health` 探活维持 `healthy`，真实请求结果驱动一个三态 `CircuitBreaker`（CLOSED/OPEN/HALF_OPEN），`is_available = healthy AND cb.can_execute()`；4xx 客户端错误不计为失败（只有 5xx 与网络错误算），与 vll-router 对齐。② **硬隔离**——`_pop_valid` 跳过 `!is_available()` 与 per-request 的 `exclude` 键；不可用节点被从候选池里过滤掉（而不只是降权）；全都不可用时请求以 503 失败；prefill session affinity（`--enable-prefill-affinity`）同样只在可用节点里挑。③ **请求级 failover**——prefill 失败会把该节点排除并另选一个不同的 prefiller（上限 `--failover-max-...`）。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中，是 P/D 侧的可用性。",
+        "consist": "一致性：failover 到另一个 prefiller 时，KV 必须由新节点重新产出，路由上下文里的 transfer 参数要跟着换。",
+        "block": "阻塞项：需要区分 4xx（客户端错）与 5xx（节点错），否则熔断器会把用户错误算成节点故障。",
+        "engine_change": "需改 vllm-ascend 的示例代理（属工程侧代码），不改模型执行路径。",
+        "active": "PR #28323，2026-12-24 建、2026-12-28 更新，未合入"
+      },
+      "url": "https://github.com/vllm-project/vllm-ascend/pull/28323",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "A542",
+      "line": "ascend",
+      "name": "vLLM-Ascend：长的 hidden-state 导出按全尺寸分配 NPU 与 pinned host 张量",
+      "scenario": [
+        "S6"
+      ],
+      "layers": [
+        "L2"
+      ],
+      "engine": "vLLM-Ascend issue #28970（vLLM-Ascend v0.34.0rc1 配 vLLM v0.34.0；`extract_hidden_states` 与 `ExampleHiddenStatesConnector`）",
+      "gain": "官方 issue 描述：一次导出可以在模型已经处理完 prompt 之后仍然耗尽可用 HBM。vLLM 0.34 的写入方（`vllm/distributed/kv_transfer/kv_connector/v1/example_hidden_states_connector.py` L391-L406）在一个操作里索引所有槽位，随后又申请一个同形状的 pinned CPU 张量；降低 prefill 的调度预算并不会减少这次最终 gather。几何量：131,072 行、6 层、宽度 6,144、BF16 时**单是 gather 就要 9 GiB**；该 issue 的下游 NPU 报错是请求 9.01 GiB 而只剩 8.49 GiB。就算 gather 成功，下一次分配仍然需要一个 9 GiB 的 pinned 张量；作者在不同阶段还观察到 host 分配错误 207001，但明确不假定这些错误同因。复现（用 PyTorch meta 张量，无需真的分配 9 GiB）：`cache = torch.empty((1024, 6, 128, 6144), dtype=torch.bfloat16, device=\"meta\")`、`slots = torch.arange(131072, device=\"meta\")`、`hs = extract_from_kv_cache(cache, slots, 131072)`，结果形状 `(131072, 6, 6144)`、9663676416 字节。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中，是导出路径的内存足迹。",
+        "consist": "一致性：无。",
+        "block": "阻塞项：导出是一次性索引全部槽位，不随调度预算缩减；pinned host 内存同样按全尺寸申请，9 GiB 级的申请会直接失败。",
+        "engine_change": "需改 vLLM 的 hidden-states connector 的分块导出（上游改动），vllm-ascend 侧只是使用方。",
+        "active": "issue #28970，2026-12-28 更新，未修复"
+      },
+      "url": "https://github.com/vllm-project/vllm-ascend/issues/28970",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "A543",
+      "line": "ascend",
+      "name": "SGLang NPU：CP prefill 去掉冗余的 token 过滤与全局 request ID 构造",
+      "scenario": [
+        "S2"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "engine": "sgl-project/sglang PR #62480（[NPU] dsa；base `f9e4812cc32f509cd3fe09362424fb29a6eec8eb` → head `efe5773e7b00233afe6ac0e3fcc9a28525b0973b`）",
+      "gain": "官方 PR 描述：长上下文的 DSA prefill 可以把单个请求分给多个 CP rank；此时昇腾会构造一个全 rank 相同的 request ID 向量，再在每个 rank 上读它的小子集。常见的 interleave 路径还会用一个布尔 mask 去过滤一个本来就已经在界内的 arange，产生一个输出尺寸依赖数据的操作。改法：当 interleave 的索引在 shard 边界前就停下时跳过 mask；单请求时直接按 local size 构造全零的 request ID（填充 ID 本来也是零）；保留多请求映射、validity mask、block-table 查找与 KV 长度计算。这一步只在 CP 元数据准备时跑一次，不改 indexer 的 top-k 与 attention kernel。精度：base 与 head 的 **1302 个 CPU 用例**在 local positions、block tables 与 Q/KV 长度向量上形状、dtype 与数值全部一致，覆盖 source interleave 与 zigzag 索引函数、合成 batch 元数据、CP 2 到 32、非零 position offset、更短边界、物理 padding、空请求与多请求 batch。CPU 微基准（PyTorch 2.3.0、单线程、CP32 的 rank 7、单请求、1024 列 int32 block-table、20 次取中位）：49152 行 0.2191 → 0.1786 ms；65536 行 0.2773 → 0.2171 ms；131072 行 0.5012 → 0.4092 ms。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中，是 CP 元数据准备的开销。",
+        "consist": "一致性：多请求时 request ID 映射必须保留，单请求快捷路径只有在 ID 全零时才成立。",
+        "block": "阻塞项：属于昇腾 NPU 路径的改动，依赖 CANN 侧的 CP 语义。",
+        "engine_change": "需改 sglang 的 NPU CP 元数据准备路径，不改模型执行路径。",
+        "active": "PR #62480，2026-12-28 更新，未合入"
+      },
+      "url": "https://github.com/sgl-project/sglang/pull/62480",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "A544",
+      "line": "ascend",
+      "name": "SGLang NPU：权重 repacking 期间不再逐模块 flush 缓存",
+      "scenario": [
+        "S6"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "engine": "sgl-project/sglang PR #62440（[NPU] model_loader；昇腾 A3、torch_npu 2.13.0、`PYTORCH_NPU_ALLOC_CONF=expandable_segments:True`）",
+      "gain": "官方 PR 描述：#50376 之后，昇腾 A3 上 DeepSeek V4 Pro 的 W4A8 nightly 报零准确率——prefill server 能启动，但 KV pool 对评测的 125,000 token 补全预算太小，失败的 job 报告 10,112 token 上限，并在生成前就把全部 200 个请求拒掉。昇腾上每次替换权重后 flush 分配器，会让最终 cache flush 之后残留更多 inactive 内存，从而减少可用的 KV cache 内存。改法：在 NPU 上跳过 `device_loading_context` 里的张量指针快照与逐模块 `empty_cache()`，让后续 repack 复用缓存块；测量可用内存之前的 cache flush 保留；其它后端保留 #50376 的替换检查。单设备分配器测试（昇腾 A3、`torch_npu 2.13.0`、每次运行创建 60 个模块——56/28/504/252/3 MiB 各重复 12 次——并在 `device_loading_context` 内各替换两次权重存储）：逐模块 `empty_cache()` 的调用数从 60 降到 0；live tensor 内存保持 10,116 MiB 不变；最终 flush 后 reserved 从 10,360 降到 10,280 MiB；最终 flush 后 inactive block 从 243.97 降到 163.97 MiB（**少 80 MiB**）。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中，是 KV pool 的可用容量。",
+        "consist": "一致性：跳过 flush 意味着旧权重张量的内存仍被占用（但本例中 live tensor 内存未变）。",
+        "block": "阻塞项：这是 NPU 专属改动，其它后端仍需保留 #50376 的替换检查；训推共卡场景下 80 MiB 的差额直接决定 KV pool 能否装下评测预算。",
+        "engine_change": "需改 sglang 的 NPU model_loader 的 device_loading_context，不改模型执行路径。",
+        "active": "PR #62440，2026-12-28 更新，未合入"
+      },
+      "url": "https://github.com/sgl-project/sglang/pull/62440",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "A545",
+      "line": "ascend",
+      "name": "SGLang NPU：memory saver 暂停与恢复之间保留 decode graph 状态",
+      "scenario": [
+        "S6"
+      ],
+      "layers": [
+        "L1"
+      ],
+      "engine": "sgl-project/sglang PR #62509（[NPU] graph；依赖 sgl-kernel-npu PR #1362；四张昇腾 950 TP4）",
+      "gain": "官方 PR 描述：开启 `--enable-memory-saver` 且 `SGLANG_MEMORY_SAVER_CUDA_GRAPH=1` 时，NPU 的 full-graph backend 把 graph 作为位置参数传给一个只接受关键字参数的 adapter，capture 阶段报 `TypeError: _TorchMemorySaverAdapterReal.cuda_graph() takes 1 positional argument but 2 were given`；replay 还可能读到 capture 期间填进去的状态——CUDA 的 full-graph backend 已经跨暂停/恢复备份了这份状态。改法：memory saver 路径绑定 `cuda_graph=graph` 与 `enable_cpu_backup=True`；关闭 graph memory saving 时，位置参数仍然留给原生的 `torch.npu.graph`；并新增一个检查 adapter 收到参数的回归测试。验证：`test/registered/unit/npu/graph_runner/test_npu_cudagraph_backend_capture.py` 与 Miles inference spec 共 125 个测试通过；在四张昇腾 950 上以 TP4 跑 Qwen3-4B，对比 batch size 1/4/8 在两次 graph-only 暂停/恢复以及一次 KV+graph 组合循环下的贪心输出 token ID，全部与基线一致；两次共卡 TorchTitan GRPO step（PyTorch 2.15）之后 decode 继续用 NPU graph。batch size 为 8 时，仅暂停 graph 每设备释放 216 MiB。",
+      "evidence": "B",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中，是训推共卡时的显存腾挪。",
+        "consist": "一致性：graph 状态若未跨暂停保存，恢复后的 replay 会读到 capture 期的陈旧状态。",
+        "block": "阻塞项：依赖 sgl-kernel-npu PR #1362；改动只在 NPU 的 full-graph backend 上。",
+        "engine_change": "需改 sglang 的 NPU graph runner 与 memory saver 路径，不改模型执行路径。",
+        "active": "PR #62509，2026-12-28 更新，未合入"
+      },
+      "url": "https://github.com/sgl-project/sglang/pull/62509",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "A546",
+      "line": "ascend",
+      "name": "Mooncake TENT：registerLocalMemory 尊重调用方指定的 location",
+      "scenario": [
+        "S2"
+      ],
+      "layers": [
+        "L4"
+      ],
+      "engine": "Mooncake PR #7018（TransferEngine TENT 路径；昇腾相关改动）",
+      "gain": "官方 PR 描述：`TransferEngineImpl::registerLocalMemory()` 无条件先调 `platform.getLocation()`，随后因为 `getTypeEnum(caller_location) != getTypeEnum(probed_location)` 而拒绝调用方给出的 location。在昇腾上 `AscendPlatform::getLocation()` 会调 `aclrtPointerGetAttributes()`，对 IPC 导入、VMM/fabric 或来自外部 context 的 NPU buffer 会失败或返回非 device 枚举（`HOST`/`UNREGISTERED`/`MANAGED`/`HOST_NUMA`），探测结果可能是 `\"*\"` 或 `\"cpu:N\"`（`MTYPE_CPU`），甚至落到 CPU 的 `prefaultBeforeProbe()`；接着 `registerLocalMemory()` 发现类型不符就记一条警告、丢弃 `npu:<id>`，并把 `BufferDesc::location` 覆盖成探测出来的值，于是下游 `AscendDirectTransport::IsHostMem` 把设备内存误判成主机内存。改法：新增 `resolveCallerLocation()`，识别形如 `<type>:<非负整数>` 的显式 location（`npu:0`/`cpu:1`/`cuda:0`/`hip:0`/`rocm:0`/`tpu:0`/`xpu:0`/`mlu:0`）直接采用并跳过探测（顺带避开 `aclrtPointerGetAttributes()` 与 CPU prefault）；裸的类型名（例如 `\"npu\"`）也一并识别。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中，是 buffer 归属的判定。",
+        "consist": "一致性：location 被探测值覆盖后，设备内存会被当成主机内存处理，传输路径与零拷贝假设随之出错。",
+        "block": "阻塞项：依赖调用方显式传 `npu:<id>` 形式的 location；昇腾侧 IPC 与 fabric buffer 必须走这条路径。",
+        "engine_change": "需改 Mooncake TransferEngine TENT 的内存注册逻辑，不改上层 KV 语义。",
+        "active": "PR #7018，未合入"
+      },
+      "url": "https://github.com/kvcache-ai/Mooncake/pull/7018",
+      "status": "候选",
+      "flag": "新增"
+    },
+    {
+      "id": "A547",
+      "line": "ascend",
+      "name": "Mooncake classic UB：把对端 RPC 移出 posting worker",
+      "scenario": [
+        "S2"
+      ],
+      "layers": [
+        "L4"
+      ],
+      "engine": "Mooncake PR #6187（TransferEngine classic UB / 鲲鹏 URMA 路径；RDMA 侧在 #5203 修过同类问题）",
+      "gain": "官方 PR 描述：active 握手 `setupConnectionsByActive()`（在 endpoint 尚未连上时由 `performPostSend()` 触发）与强制元数据刷新 `getSegmentDescByID(target, true)`（由 `redispatch()` 触发）都内联在 posting worker 上运行；对端不应答时，每次 RPC 会把该 worker 阻塞最多 60 秒——在这段时间里该 worker 既不给别的 peer 投递，也不轮询任何 CQ，连健康 peer 的传输也一起卡住。改法：握手交给 4 线程的 `handshake_pool_`（每个 endpoint 至多一个在飞的握手；`generation_` 计数器在 `deconstruct()`/`setPeerNicPath()`/`disconnectUnlocked()` 时自增，后台握手发现 endpoint 已被重置或已被被动连接就丢弃结果）；元数据刷新交给单线程的 `metadata_refresh_pool_`；slice 停在 owner worker 上，由 `finishRedispatch()` 在 worker 循环顶部重新派发；重试耗尽的 slice 立即失败；`~UbWorkerPool()` 先停 worker 再停两个 RPC 池并 join。",
+      "evidence": "A",
+      "pitfalls": {
+        "hit": "命中判定：不涉及命中，是传输层的可用性。",
+        "consist": "一致性：握手结果在 endpoint 已被重置后仍被采用，会把旧连接的元数据用到新连接上。",
+        "block": "阻塞项：需要为握手引入 generation 计数，且要保证丢弃过期结果；URMA 与 RDMA 是两套实现，需分别处理。",
+        "engine_change": "需改 Mooncake TransferEngine classic UB 的握手与元数据刷新调度，不改上层 KV 语义。",
+        "active": "PR #6187，未合入"
+      },
+      "url": "https://github.com/kvcache-ai/Mooncake/pull/6187",
       "status": "候选",
       "flag": "新增"
     }
